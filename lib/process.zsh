@@ -2,12 +2,10 @@
 # parent. A zpty worker supplies a private session/process group without setsid
 # or a dependency on an external timeout program. Its PTY carries only control.
 typeset -g TOOL_PROCESS_NAME='' TOOL_PROCESS_BASE='' TOOL_PROCESS_PID=''
-typeset -g TOOL_PROCESS_OUTPUT='' TOOL_PROCESS_ERROR=''
-typeset -gi TOOL_PROCESS_STARTED=0 TOOL_PROCESS_CANCELLED=0 TOOL_PROCESS_TIMED_OUT=0
-typeset -gi TOOL_PROCESS_OUTPUT_TRUNCATED=0
+(( $+functions[tool_pshd_available] )) || source "${${(%):-%x}:A:h}/pshd.zsh"
+typeset -gi TOOL_PROCESS_STARTED=0
 typeset -gF TOOL_PROCESS_DEADLINE=0.0
 typeset -gF TOOL_PROCESS_BEGAN=0.0 TOOL_PROCESS_NEXT_PROGRESS=0.0
-
 _tool_process_worker() {
   emulate -L zsh
   setopt no_monitor no_notify

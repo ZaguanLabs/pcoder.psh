@@ -481,6 +481,157 @@ _mcp_wire_envelope() {
   return 0
 }
 
+# Stream IDs belong to this particular attached client, never to a fork or a
+# replacement daemon. Keep them out of the legacy PID table used by kill/wait.
+typeset -gA MCP_STREAM_ID=()
+
+_mcp_pshd_reset() {
+  local name
+  (( ${#MCP_STREAM_ID} )) || return 0
+  for name in "${(@k)MCP_STREAM_ID}"; do
+    MCP_STATUS[$name]=configured
+    MCP_DETAIL[$name]='pshd connection closed; reconnect on next use'
+    unset "MCP_BROKER_DIR[$name]"
+  done
+  MCP_STREAM_ID=()
+  _mcp_rebuild_tool_catalog
+}
+
+_mcp_stream_start() {
+  emulate -L zsh
+  setopt extendedglob
+  local name=$1 cwd=$2 runtime=$3 key REPLY PSHD_ERROR
+  local -a argv env_args
+  local -A JSON_OBJECT JSON_OBJECT_TYPES
+  _mcp_parse_string_array "$MCP_ARGS[$name]" || { MCP_ERROR='invalid args array'; return 1; }
+  argv=("$MCP_COMMAND[$name]" "${MCP_PARSED_ARRAY[@]}")
+  json_parse_flat_object "$MCP_ENV[$name]" || { MCP_ERROR='invalid env object'; return 1; }
+  for key in "${(@k)JSON_OBJECT}"; do
+    [[ $key == [A-Za-z_][A-Za-z0-9_]# ]] || { MCP_ERROR="invalid environment name: $key"; return 1; }
+    env_args+=(-e "$key=$JSON_OBJECT[$key]")
+  done
+  [[ -d $cwd ]] || { MCP_ERROR="working directory does not exist: $cwd"; return 1; }
+  # pshd applies the deltas and chdir before execvp, including relative PATHs.
+  pshd_stream -S -l -c "$cwd" "${env_args[@]}" -- "${argv[@]}" || {
+    (( $? == 2 )) && tool_pshd_close
+    MCP_ERROR="Could not start MCP stream: ${PSHD_ERROR:-submission failed}"
+    return 1
+  }
+  MCP_STREAM_ID[$name]=$REPLY
+  MCP_BROKER_DIR[$name]=$runtime
+}
+
+_mcp_stream_send() {
+  emulate -L zsh
+  setopt nomultibyte
+  local data="$2"$'\n'
+  local -i at=1
+  while (( at <= ${#data} )); do
+    pshd_send "$1" "${data[at,at+524287]}" || { tool_pshd_close; return 1; }
+    (( at += 524288 ))
+  done
+  return 0
+}
+
+# One request in flight per server. Line mode can split a large JSON object
+# at any byte. Accumulate fragments without repeatedly copying a large catalog.
+_mcp_stream_exchange() {
+  local name=$1 id=$2 expected_id=$3 line response_id REPLY
+  local PSHD_EVENT PSHD_OUTPUT PSHD_STREAM PSHD_SPAWN_ERR
+  local -a fragments=()
+  local -i bytes=0 poll_status
+  while (( EPOCHREALTIME < deadline )); do
+    _tool_pshd_poll "$id"
+    poll_status=$?
+    case $poll_status in
+      0) ;;
+      3|4) continue ;;
+      130) return 130 ;;
+      2) tool_pshd_close; MCP_ERROR='Lost the pshd MCP connection'; return 1 ;;
+      *) MCP_ERROR='MCP stream wait failed'; return 1 ;;
+    esac
+    if [[ $PSHD_EVENT == done ]]; then
+      unset "MCP_STREAM_ID[$name]" "MCP_BROKER_DIR[$name]"
+      MCP_ERROR='server stdout closed before a complete response'
+      if (( PSHD_SPAWN_ERR )); then
+        MCP_ERROR="command not found or not executable: $MCP_COMMAND[$name]. Check the service PATH or configure an absolute executable path."
+      fi
+      return 1
+    fi
+    [[ $PSHD_EVENT == stream_data ]] || continue
+    _mcp_byte_length "$PSHD_OUTPUT"
+    pshd_credit "$id" "$REPLY" || { tool_pshd_close; MCP_ERROR='Lost the pshd MCP connection'; return 1; }
+    if [[ $PSHD_STREAM == stderr ]]; then
+      print -rn -- "$PSHD_OUTPUT" >> "$MCP_BROKER_DIR[$name]/server.log" || {
+        MCP_ERROR='could not write MCP diagnostics'
+        return 1
+      }
+      continue
+    fi
+    (( bytes += REPLY ))
+    (( bytes <= 67108864 )) || { MCP_ERROR='server response exceeds 64 MiB'; return 1; }
+    fragments+=("$PSHD_OUTPUT")
+    [[ $PSHD_OUTPUT == *$'\n' ]] || continue
+    line="${(j::)fragments}"
+    line=${line%$'\n'}
+    fragments=()
+    bytes=0
+    [[ -n $line ]] || continue
+    _mcp_wire_envelope "$line"
+    if [[ $MCP_WIRE_ID == "$expected_id" && -z $MCP_WIRE_METHOD ]]; then
+      MCP_RESPONSE=$line
+      return 0
+    fi
+    if [[ -n $MCP_WIRE_ID && -n $MCP_WIRE_METHOD ]]; then
+      response_id=$MCP_WIRE_ID
+      zjson_quote "Client method not supported: $MCP_WIRE_METHOD"
+      _mcp_stream_send "$id" "{\"jsonrpc\":\"2.0\",\"id\":${response_id},\"error\":{\"code\":-32601,\"message\":${REPLY}}}" || return 1
+    fi
+  done
+  MCP_ERROR='MCP request timed out'
+  return 124
+}
+
+_mcp_stream_request() {
+  local name=$1 id=$MCP_STREAM_ID[$1]
+  local -F deadline=$(( EPOCHREALTIME + $5 ))
+  local -i TOOL_PSHD_BUSY=1 wait_status=0 interactive=$(( ${MCP_INTERACTIVE_TOOL:-0} || ${MCP_INTERACTIVE_CONNECT:-0} ))
+  local -i UI_ACTIVE=$interactive
+  MCP_RESPONSE='' MCP_ERROR=''
+  (( TOOL_PSHD_OPEN && TOOL_PSHD_OWNER == sysparams[pid] )) || { MCP_ERROR='MCP stream belongs to another client'; return 1; }
+  if ! _mcp_stream_send "$id" "$4"; then
+    MCP_ERROR='server stdin closed'
+    wait_status=1
+  elif [[ $2 == N ]]; then
+    return 0
+  else
+    (( interactive )) && ui_activity_begin
+    {
+      _mcp_stream_exchange "$name" "$id" "$3" || wait_status=$?
+    } always {
+      (( interactive )) && ui_activity_end
+    }
+  fi
+  (( wait_status )) || return 0
+  if (( wait_status == 130 )); then
+    if (( ${MCP_INTERACTIVE_CONNECT:-0} )); then
+      MCP_CONNECT_CANCELLED=1
+      MCP_ERROR='MCP connection setup cancelled by user'
+    else
+      TOOL_CANCELLED=1
+      MCP_ERROR='request cancelled by user; server disconnected; external side effects may have completed or may still be running'
+    fi
+  else
+    MCP_ERROR="${MCP_ERROR:-MCP stream failure}; outcome unknown"
+  fi
+  _mcp_disconnect_request "$name" "$MCP_ERROR"
+  if (( ${MCP_CONNECTING:-0} )); then
+    MCP_CONNECT_ABORTED=1
+    (( MCP_CONNECT_CANCELLED )) || MCP_STATUS[$name]=failed
+  fi
+  return "$wait_status"
+}
+
 _mcp_broker_exchange() {
   local request="$1" expected_id="$2" timeout_seconds="$3" line="" error_json="" chunk=""
   local -i read_status=0 buffered_bytes=0 received=0
@@ -612,6 +763,7 @@ mcp_broker_start() {
   cwd="${MCP_CWD[$name]}"
   [[ "${MCP_TYPE[$name]}" == stdio ]] || { MCP_ERROR="Only stdio MCP servers are supported in this release"; return 1; }
   [[ -n "${MCP_COMMAND[$name]}" ]] || { MCP_ERROR="MCP server '$name' has no command"; return 1; }
+  [[ -z ${MCP_STREAM_ID[$name]:-} ]] || return 0
   if [[ -n "${MCP_BROKER_PID[$name]:-}" ]] && kill -0 "${MCP_BROKER_PID[$name]}" 2>/dev/null; then return 0; fi
   [[ -n "$cwd" ]] || cwd="$ZCODER_WORKSPACE"
   [[ "$cwd" == /* ]] || cwd="${ZCODER_WORKSPACE}/${cwd}"
@@ -625,6 +777,11 @@ mcp_broker_start() {
   umask 077
   zf_mkdir -p "$runtime" 2>/dev/null || { umask "$old_umask"; MCP_ERROR="Could not create MCP runtime directory"; return 1; }
   zf_rm -f "$runtime"/{ready,stop,stopped,exited,start.error}(N) "$runtime"/request.*(N) "$runtime"/response.*(N) 2>/dev/null
+  if (( $+functions[tool_pshd_available] )) && tool_pshd_available; then
+    umask "$old_umask"
+    _mcp_stream_start "$name" "$cwd" "$runtime"
+    return $?
+  fi
   (_mcp_broker_main "$name" "$runtime" "${MCP_COMMAND[$name]}" "${MCP_ARGS[$name]}" "${MCP_ENV[$name]}" "$cwd") &
   local broker_pid="$!"
   MCP_BROKER_PID[$name]="$broker_pid"
@@ -666,7 +823,7 @@ _mcp_request_expired() { (( EPOCHREALTIME >= deadline )); }
 
 _mcp_disconnect_request() {
   local name="$1" reason="$2"
-  mcp_broker_stop "$name"
+  mcp_broker_stop "$name" cancel
   MCP_STATUS[$name]=configured
   MCP_DETAIL[$name]="$reason; reconnect on next use"
   MCP_ERROR="$reason"
@@ -677,6 +834,11 @@ _mcp_disconnect_request() {
 
 mcp_broker_request() {
   local name="$1" mode="$2" expected_id="$3" request="$4" timeout_seconds="${5:-$MCP_REQUEST_TIMEOUT}"
+  if [[ -n ${MCP_STREAM_ID[$name]:-} ]]; then
+    _mcp_stream_request "$name" "$mode" "$expected_id" "$request" "$timeout_seconds"
+    return $?
+  fi
+  [[ -n ${MCP_BROKER_PID[$name]:-} ]] || { MCP_ERROR='MCP server is disconnected'; return 1; }
   local runtime="" request_file="" response_file="" envelope="" reply_status=""
   local -i seq=0 wait_status=0
   runtime="${MCP_BROKER_DIR[$name]}"
@@ -724,8 +886,41 @@ mcp_broker_request() {
   return 0
 }
 
+# Normal shutdown starts with stdio EOF. Cancellation and broken transports
+# skip this grace period. A hard deadline bounds servers that ignore EOF.
+_mcp_stream_stop() {
+  local id=$1 PSHD_EVENT PSHD_OUTPUT
+  local -i UI_ACTIVE=0 poll_status
+  local -F deadline=$(( EPOCHREALTIME + 0.05 ))
+  (( TOOL_PSHD_OPEN && TOOL_PSHD_OWNER == sysparams[pid] )) || return 0
+  pshd_send "$id" -e || { tool_pshd_close; return 1; }
+  while (( EPOCHREALTIME < deadline )); do
+    _tool_pshd_poll "$id" 10
+    poll_status=$?
+    case $poll_status in
+      0)
+        [[ $PSHD_EVENT == done ]] && return 0
+        if [[ $PSHD_EVENT == stream_data ]]; then
+          _mcp_byte_length "$PSHD_OUTPUT"
+          pshd_credit "$id" "$REPLY" || { tool_pshd_close; return 1; }
+        fi ;;
+      2) tool_pshd_close; return 1 ;;
+      3|4) ;;
+      *) break ;;
+    esac
+  done
+  tool_pshd_cancel "$id"
+}
+
 mcp_broker_stop() {
   local name="$1" runtime="" pid=""
+  if [[ -n ${MCP_STREAM_ID[$name]:-} ]]; then
+    if [[ ${2:-} == cancel ]]; then tool_pshd_cancel "$MCP_STREAM_ID[$name]"
+    else _mcp_stream_stop "$MCP_STREAM_ID[$name]"
+    fi
+    unset "MCP_STREAM_ID[$name]" "MCP_BROKER_DIR[$name]"
+    return 0
+  fi
   runtime="${MCP_BROKER_DIR[$name]:-}"; pid="${MCP_BROKER_PID[$name]:-}"
   local server_pid=""
   [[ -n "$runtime" && -e "$runtime/ready" ]] && server_pid="${mapfile[$runtime/ready]}"
@@ -754,7 +949,7 @@ mcp_broker_stop() {
 
 mcp_shutdown_all() {
   local name=""
-  for name in ${(k)MCP_BROKER_PID}; do mcp_broker_stop "$name"; done
+  for name in ${(k)MCP_STREAM_ID} ${(k)MCP_BROKER_PID}; do mcp_broker_stop "$name"; done
   if (( MCP_RUNTIME_OWNED )) && [[ -n "$MCP_RUNTIME_ROOT" && -d "$MCP_RUNTIME_ROOT" && \
         "${MCP_RUNTIME_ROOT:h:A}" == "${ZCODER_RUNTIME_DIR:A}" && "${MCP_RUNTIME_ROOT:t}" == mcp ]]; then
     zf_rm -rf -- "$MCP_RUNTIME_ROOT" 2>/dev/null
@@ -919,7 +1114,7 @@ mcp_fetch_tools() {
 
 mcp_connect() {
   local name="$1"
-  local -i MCP_INTERACTIVE_CONNECT=0 MCP_CONNECT_ABORTED=0
+  local -i MCP_INTERACTIVE_CONNECT=0 MCP_CONNECT_ABORTED=0 MCP_CONNECTING=1
   MCP_CONNECT_CANCELLED=0
   (( ${UI_ACTIVE:-0} && $+functions[ui_wait_for_mcp_start] )) && MCP_INTERACTIVE_CONNECT=1
   [[ -n "${MCP_RAW[$name]:-}" ]] || { MCP_ERROR="unknown MCP server: $name"; return 1; }

@@ -1,21 +1,62 @@
 # Bounded ripgrep collection and presentation, independent of the UI and model.
-# The worker owns its coprocess; helpers share only search_worker's local state.
+# The collector shares its search state with either byte source.
+
+_search_read_pipe() {
+  emulate -L zsh
+  setopt nomultibyte
+  local -i read_status=0
+  zselect -r "$search_fd" -t 10 2>/dev/null || return 4
+  sysread -i "$search_fd" -s 8192 -c received chunk 2>/dev/null
+  read_status=$?
+  (( read_status == 0 || read_status == 5 )) || {
+    search_error='Could not read ripgrep output.'; return 1
+  }
+  return 0
+}
+
+_search_read_pshd() {
+  emulate -L zsh
+  _tool_pshd_poll "$search_job"
+  case $? in
+    0) ;;
+    3|4) return 4 ;;
+    130) search_cancelled=1; return 1 ;;
+    2) search_error='Lost the pshd search connection.'; tool_pshd_close; return 1 ;;
+    *) search_error='Could not wait for ripgrep output.'; return 1 ;;
+  esac
+  setopt nomultibyte
+  [[ "$PSHD_JOB_ID" == "$search_job" ]] || return 4
+  if [[ "$PSHD_EVENT" == done ]]; then
+    search_job=''
+    exit_code=$PSHD_EXIT
+    search_timed_out=$PSHD_TIMED_OUT
+    search_cancelled=$PSHD_CANCELLED
+    (( ! PSHD_SPAWN_ERR )) || search_error='pshd could not start ripgrep.'
+    return 0
+  fi
+  [[ "$PSHD_EVENT" == stream_data ]] || return 4
+  pshd_credit "$search_job" "${#PSHD_OUTPUT}" || {
+    search_error='Lost the pshd search connection.'; tool_pshd_close; return 1
+  }
+  if [[ "$PSHD_STREAM" == stderr ]]; then
+    diagnostic+="${PSHD_OUTPUT[1,$(( 4096 - ${#diagnostic} ))]}"
+    return 4
+  fi
+  chunk=$PSHD_OUTPUT received=${#PSHD_OUTPUT}
+}
 
 _search_next_record() {
   emulate -L zsh
-  setopt nomultibyte
   local delimiter="$1" chunk=''
   local -i received=0 read_status=0
   while [[ "$search_buffer" != *"$delimiter"* ]]; do
     if (( search_bytes >= 2097152 )); then search_limited=1; return 1; fi
     if (( EPOCHREALTIME >= search_deadline )); then search_timed_out=1; return 1; fi
-    zselect -r "$search_fd" -t 10 2>/dev/null || continue
     chunk=''; received=0
-    sysread -i "$search_fd" -s 8192 -c received chunk 2>/dev/null
+    "$search_read"
     read_status=$?
-    (( read_status == 0 || read_status == 5 )) || {
-      search_error='Could not read ripgrep output.'; return 1
-    }
+    (( read_status == 4 )) && continue
+    (( read_status == 0 )) || return 1
     if (( received == 0 )); then
       if [[ "$search_buffer" == *': binary file matches ('* ]]; then
         search_error='The requested file contains binary data; search supports text files.'
@@ -38,6 +79,7 @@ _search_collect() {
   local -i file_id=0 count=0
   while _search_next_record $'\0'; do
     filename="$REPLY"
+    [[ "$filename" == /* ]] || filename="${search_root%/}/$filename"
     resolved="${filename:A}"
     [[ "$resolved" == "$search_root" || "$resolved" == "${search_root%/}/"* ]] || {
       search_error='Search returned a path outside the workspace.'; return 1
@@ -164,52 +206,92 @@ _search_render() {
     output='No text matches. search examines file contents, not filenames; use list_files to discover file paths.'
   fi
   while [[ "$output" == *$'\n' ]]; do output="${output%$'\n'}"; done
-  print -rn -- "$output"
+  REPLY=$output
 }
 
-search_worker() {
+_search_run() {
   emulate -L zsh
-  zmodload zsh/system zsh/datetime zsh/zselect || return 1
-  local search_root="$1" search_mode="$2" error_file="$6"
-  local -i search_limit=$3 search_context=$4 search_budget=$5 search_per_file=$7
+  local search_read="$1" search_root="$2" search_mode="$3" error_file="$7"
+  local -i search_limit=$4 search_context=$5 search_budget=$6 search_per_file=$8
   local -i search_candidates=100
   if [[ "$search_mode" == files ]] && (( search_limit < 100 )); then
     search_candidates=$(( search_limit + 1 ))
   fi
-  shift 7
+  shift 8
   local -a search_paths=()
   local -A search_ids=() search_rows=() search_counts=() search_matches=()
-  local search_buffer='' search_error='' search_fd='' diagnostic=''
-  local -i search_bytes=0 search_limited=0 search_capped=0 search_timed_out=0 search_pid=0 exit_code=0 error_fd=0
+  local search_buffer='' search_error='' search_fd='' search_job='' diagnostic=''
+  local PSHD_EVENT='' PSHD_STREAM='' PSHD_OUTPUT=''
+  local -i PSHD_JOB_ID=0 PSHD_EXIT=0 PSHD_TIMED_OUT=0 PSHD_CANCELLED=0 PSHD_SPAWN_ERR=0
+  local -i search_bytes=0 search_limited=0 search_capped=0 search_timed_out=0 search_cancelled=0
+  local -i search_pid=0 exit_code=0 error_fd=0 submit_status=0
   local -F search_deadline=$(( EPOCHREALTIME + 115.0 ))
-  builtin cd -- "$search_root" || return 1
+  local -i search_ui=0 TOOL_PSHD_BUSY=1
   {
-    # stdout is consumed incrementally; the error file also has a kernel-enforced
-    # bound. Only this child inherits the file-size limit (16 * 512 bytes).
-    coproc { ulimit -f 16; exec "$@" 2>| "$error_file"; }
-    search_pid=$!
-    exec {search_fd}<&p
-    _search_collect
-    # Keep PID ownership until wait, including early collection termination.
-    if (( search_limited || search_timed_out )) || [[ -n "$search_error" ]]; then
-      kill -TERM "$search_pid" 2>/dev/null
+    if [[ "$search_read" == _search_read_pshd ]]; then
+      pshd_stream -S -c "$search_root" -t 115000 -m 8192 -- "$@" || submit_status=$?
+      if (( submit_status != 0 )); then
+        (( submit_status == 2 )) && tool_pshd_close
+        REPLY='Could not submit ripgrep to pshd.'
+        return 1
+      fi
+      search_job=$REPLY
+      if ! pshd_send "$search_job" -e; then
+        tool_pshd_close
+        REPLY='Could not close ripgrep stdin.'
+        return 1
+      fi
+      search_ui=${UI_ACTIVE:-0}
+      (( search_ui )) && ui_activity_begin
+    else
+      builtin cd -- "$search_root" || return 1
+      # Only the child inherits the kernel-enforced stderr file size limit.
+      coproc { ulimit -f 16; exec "$@" 2>| "$error_file"; }
+      search_pid=$!
+      exec {search_fd}<&p
     fi
-    wait "$search_pid"
-    exit_code=$?
-    search_pid=0
-    if (( search_timed_out )); then print -r -- 'Search timed out; narrow path/glob.'; return 124; fi
+
+    _search_collect
+    if (( search_pid )); then
+      # Keep PID ownership until wait, including early collection termination.
+      if (( search_limited || search_timed_out )) || [[ -n "$search_error" ]]; then
+        kill -TERM "$search_pid" 2>/dev/null
+      fi
+      wait "$search_pid"
+      exit_code=$?
+      search_pid=0
+    fi
+    if (( search_cancelled )); then REPLY='search cancelled by user'; return 130; fi
+    if (( search_timed_out )); then REPLY='Search timed out; narrow path/glob.'; return 124; fi
     if [[ -n "$search_error" ]] || (( ! search_limited && exit_code > 1 )); then
-      sysopen -r -o nofollow,cloexec -u error_fd -- "$error_file" 2>/dev/null && {
+      if [[ -n "$error_file" ]] && sysopen -r -o nofollow,cloexec -u error_fd -- "$error_file" 2>/dev/null; then
         sysread -i "$error_fd" -s 4096 diagnostic 2>/dev/null
         exec {error_fd}<&-
-      }
-      print -r -- "${search_error:-ripgrep failed (status $exit_code)}"$'\n'"$diagnostic"
+      fi
+      REPLY="${search_error:-ripgrep failed (status $exit_code)}"$'\n'"$diagnostic"
       return 1
     fi
-    zcoder_psh_script zjson/zjson.zsh && source "$REPLY" || return 1
+    (( $+functions[zjson_quote] )) || { zcoder_psh_script zjson/zjson.zsh && source "$REPLY"; } || return 1
     _search_render
   } always {
     [[ -z "$search_fd" ]] || exec {search_fd}<&-
     if (( search_pid )); then kill -TERM "$search_pid" 2>/dev/null; wait "$search_pid" 2>/dev/null; fi
+    if [[ -n "$search_job" ]] && (( TOOL_PSHD_OPEN )); then
+      tool_pshd_cancel "$search_job"
+    fi
+    if (( search_ui )); then
+      local search_result=$REPLY
+      ui_activity_end
+      REPLY=$search_result
+    fi
   }
+}
+
+search_worker() {
+  zmodload zsh/system zsh/datetime zsh/zselect || return 1
+  local REPLY=''
+  local -i status_code=0
+  _search_run _search_read_pipe "$@" || status_code=$?
+  print -rn -- "$REPLY"
+  return "$status_code"
 }

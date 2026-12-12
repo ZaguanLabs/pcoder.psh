@@ -48,6 +48,60 @@ functions[ui_wait_for_tool_process]="${functions[_process_saved_wait]}"
 functions[ui_poll_activity]="${functions[_process_saved_poll]}"
 unfunction _process_saved_wait _process_saved_poll
 
+process_pshd_tests() {
+  local ZCODER_PROCESS_BACKEND=auto UI_ACTIVE=1 TERMINAL_EVENT_POLL=0
+  local ZCODER_WORKSPACE="$process_test_root" ZCODER_MAX_TOOL_OUTPUT=32768
+  local supervisor_pid='' expected='' REPLY=''
+  tool_pshd_available || return 0
+  supervisor_pid=$PSHD_PID
+  mapfile[$ZCODER_WORKSPACE/pshd-search.txt]=$'before\npshd needle\nafter\n'
+  UI_ACTIVE=0 ZCODER_PROCESS_BACKEND=legacy tool_search 'pshd needle' pshd-search.txt
+  expected=$TOOL_RESULT
+  {
+    # Stubs keep this exercise independent of curses while the daemon and
+    # search helper run normally. The PTY fixture below covers terminal input.
+    local saved_begin=$functions[ui_activity_begin] saved_end=$functions[ui_activity_end]
+    local saved_poll=$functions[ui_poll_activity]
+    ui_activity_begin() { return 0; }
+    ui_activity_end() { return 0; }
+    ui_poll_activity() { zselect -t 1 2>/dev/null; return 0; }
+    tool_search 'pshd needle' pshd-search.txt
+    assert_success 'pshd search streams ripgrep directly' $?
+    assert_eq "$expected" "$TOOL_RESULT" 'pshd search preserves formatted evidence'
+    ui_poll_activity() { return 130; }
+    tool_pshd_run "$ZCODER_WORKSPACE" 5 psh -dfc 'sleep 10'
+    assert_eq 130 "$?" 'pshd search preserves the input cancellation status'
+    assert_eq 1 "$TOOL_PROCESS_CANCELLED" 'pshd marks a cancelled search'
+    ui_poll_activity() { zselect -t 1 2>/dev/null; return 0; }
+    tool_pshd_run "$ZCODER_WORKSPACE" 1 psh -dfc 'sleep 10'
+    assert_eq 124 "$?" 'pshd enforces a search deadline'
+    assert_eq 1 "$TOOL_PROCESS_TIMED_OUT" 'pshd distinguishes timeout from cancellation'
+    tool_search 'pshd needle' pshd-search.txt
+    assert_success 'cancelled and timed-out jobs leave the supervisor usable' $?
+    assert_eq "$expected" "$TOOL_RESULT" 'the next pshd search receives its own result'
+    assert_eq "$supervisor_pid" "$PSHD_PID" 'successive searches share a supervisor'
+    ui_poll_activity() { return 130; }
+    tool_search 'pshd needle' pshd-search.txt
+    assert_eq 130 "$?" 'interactive streaming search returns the cancellation status'
+    assert_eq 1 "$TOOL_CANCELLED" 'interactive streaming search marks the cancellation for the agent'
+    local lease_fd='' PSHD_LEASE_FD=''
+    pshd_lease && lease_fd=$PSHD_LEASE_FD
+    [[ -n "$lease_fd" ]] && (
+      UI_ACTIVE=0
+      tool_pshd_attach "$lease_fd" && tool_search 'pshd needle' pshd-search.txt && [[ "$TOOL_RESULT" == "$expected" ]]
+    )
+    assert_success 'a leased worker streams ripgrep through the same runtime' $?
+    [[ -z "$lease_fd" ]] || exec {lease_fd}<&-
+  } always {
+    functions[ui_activity_begin]=$saved_begin
+    functions[ui_activity_end]=$saved_end
+    functions[ui_poll_activity]=$saved_poll
+    tool_pshd_close
+  }
+}
+if (( $+commands[rg] )); then process_pshd_tests; fi
+unfunction process_pshd_tests
+
 typeset -g process_pty_base="$TEST_TMP/process-pty" process_pty_output='' process_pty_chunk=''
 process_pty_wait() {
   local file="$1" expected="$2"
@@ -96,6 +150,10 @@ assert_success "search runs through the responsive process path and returns matc
 assert_contains "${mapfile[$process_pty_base.search]:-}" 'process needle' "responsive search preserves matching results"
 process_pty_wait "$process_pty_base.sysadmin" 1
 assert_success "sysadmin commands still require exact approval under an allow policy" $?
+if [[ "${mapfile[$process_pty_base.pshd_search]:-}" != unavailable ]]; then
+  assert_eq "${${mapfile[$process_pty_base.search]}/1:1:/1:0:}" "${mapfile[$process_pty_base.pshd_search]:-}" \
+    'pshd search returns identical evidence through the real terminal without a zpty wrapper'
+fi
 zpty -w -n process-ui a
 process_pty_wait "$process_pty_base.sysadmin_choice" 'a:0'
 assert_success "sysadmin approval still rejects a session-wide answer" $?

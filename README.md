@@ -64,6 +64,23 @@ Find the cause of the failing tests, make the smallest safe fix, and verify it.
 `make` checks and compiles the application libraries using psh. The required
 zjson, zdraw, and zmdown components are included with psh.
 
+On psh builds with the streaming `pshd` runtime, pcoder starts one supervisor
+on demand. Search streams `rg` output directly into the agent, and patch
+commands use supervised jobs. Each stdio MCP server runs on a persistent
+stream. Interactive Ollama chat uses pshd's HTTP line mode when libcurl is
+available. Known affected rc8 and rc9 packages use raw chunks to avoid
+[losing oversized records](docs/psh-pshd-http-line-loss.md).
+Headless server and local ACP turns share the supervisor through
+scoped leases. Older psh builds fall back automatically.
+Set `ZCODER_PROCESS_BACKEND=legacy` to select the original process, MCP and
+streaming HTTP backends.
+
+To start with a pre-connected supervisor, use the bundled launcher:
+
+```sh
+"$(psh-config --pshd)" run -- ./pcoder.psh
+```
+
 Prefer a non-interactive run? Use `--prompt`:
 
 ```sh

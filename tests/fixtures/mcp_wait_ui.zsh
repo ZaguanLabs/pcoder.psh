@@ -13,7 +13,7 @@ zjson_quote "$fixture_base"; fixture_base_json="$REPLY"
 mapfile[$ZCODER_HOME/mcp.json]='{"mcpServers":{"fixture":{"command":"zsh","args":['"$fixture_server_json,$fixture_base_json"']}}}'
 trap 'mapfile[${fixture_base}.parent_exit]=1; mcp_shutdown_all; ui_end' EXIT
 mcp_load; mcp_connect fixture || exit 1
-fixture_original_pid="${MCP_BROKER_PID[fixture]}"
+fixture_original_id="${MCP_STREAM_ID[fixture]:-$MCP_BROKER_PID[fixture]}"
 functions[_fixture_input]="${functions[ui_activity_input]}"
 ui_activity_input() {
   _fixture_input "$@"
@@ -32,10 +32,10 @@ ui_init || exit 1
 mapfile[${fixture_base}.tty]="$TTY"
 ui_set_status 'Tool: MCP read'
 tool_dispatch mcp__fixture__read '{"phase":"first","wait":true}'
-mapfile[${fixture_base}.success]="${TOOL_RESULT_OK}:${MCP_STATUS[fixture]}:$(( MCP_BROKER_PID[fixture] == fixture_original_pid )):$TOOL_RESULT"
+mapfile[${fixture_base}.success]="${TOOL_RESULT_OK}:${MCP_STATUS[fixture]}:$(( ${MCP_STREAM_ID[fixture]:-$MCP_BROKER_PID[fixture]} == fixture_original_id )):$TOOL_RESULT"
 tool_dispatch mcp__fixture__read '{"phase":"cancel","wait":true,"partial":true}'
 fixture_result=$?
-mapfile[${fixture_base}.cancelled]="${fixture_result}:${TOOL_CANCELLED}:${MCP_STATUS[fixture]}:${#MCP_BROKER_PID}:${UI_ACTIVITY_DEPTH}:$TOOL_RESULT"
+mapfile[${fixture_base}.cancelled]="${fixture_result}:${TOOL_CANCELLED}:${MCP_STATUS[fixture]}:$(( ${#MCP_BROKER_PID} + ${#MCP_STREAM_ID} )):${UI_ACTIVITY_DEPTH}:$TOOL_RESULT"
 [[ -f ${fixture_base}.parent_exit ]] && mapfile[${fixture_base}.inherited_cleanup]=bad || mapfile[${fixture_base}.inherited_cleanup]=clean
 mcp_connect fixture || exit 2
 tool_dispatch mcp__fixture__read '{"phase":"fresh"}'
@@ -47,7 +47,7 @@ mapfile[${fixture_base}.write_cancelled]="${TOOL_CANCELLED}:$TOOL_RESULT"
 mcp_connect fixture || exit 3
 MCP_REQUEST_TIMEOUT=1
 tool_dispatch mcp__fixture__read '{"phase":"timeout","wait":true,"partial":true}'
-mapfile[${fixture_base}.timeout]="${TOOL_RESULT_OK}:${TOOL_CANCELLED}:${MCP_STATUS[fixture]}:${#MCP_BROKER_PID}:$TOOL_RESULT"
+mapfile[${fixture_base}.timeout]="${TOOL_RESULT_OK}:${TOOL_CANCELLED}:${MCP_STATUS[fixture]}:$(( ${#MCP_BROKER_PID} + ${#MCP_STREAM_ID} )):$TOOL_RESULT"
 mcp_shutdown_all
 ui_end
 mapfile[${fixture_base}.done]=1

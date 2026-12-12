@@ -17,6 +17,9 @@ zcoder_curses_features || true
 if (( ${reply[(Ie)grapheme_boundaries]} )); then
   check 1 "$INPUT_GRAPHEME" 'UTF-8 native boundary discovery'
 fi
+if (( ${reply[(Ie)word_boundaries]} )); then
+  check 1 "$INPUT_WORD_BOUNDARIES" 'UTF-8 native word boundary discovery'
+fi
 typeset unit mode=$INPUT_GRAPHEME
 for unit in $'e\u0301' '👍🏽' '🇳🇴' '👩‍💻' '👨‍👩‍👧‍👦' $'\u0301\u0308'; do
   if (( ! mode )); then
@@ -79,4 +82,23 @@ input_backspace; check c "$INPUT_BUF" 'ASCII backspace'
 input_insert xy; check xyc "$INPUT_BUF" 'ASCII insertion'
 input_home; input_left; check 0 "$INPUT_POS" 'left at start is stable'
 input_end; input_right; check 3 "$INPUT_POS" 'right at end is stable'
+
+INPUT_BUF=$'one\n  e\u0301cole👩‍🔬\nlast'
+INPUT_POS=3; INPUT_GOAL_COL=4
+input_move_word 1
+if (( INPUT_WORD_BOUNDARIES )); then
+  check 12 "$INPUT_POS" 'word motion crosses an indented newline and a decomposed word'
+  input_move_word 1
+  check 15 "$INPUT_POS" 'forward word motion crosses the entire joined emoji'
+  input_move_word -1
+  check 12 "$INPUT_POS" 'backward word motion crosses the entire joined emoji'
+else
+  check 15 "$INPUT_POS" 'fallback crosses an indented newline and whitespace-delimited text'
+fi
+input_move_word -1
+check 6 "$INPUT_POS" 'backward motion lands at the start of the indented word'
+input_move_word -1
+check 0 "$INPUT_POS" 'backward motion crosses the indentation and newline'
+check -1 "$INPUT_GOAL_COL" 'word motion resets the preferred visual column'
+check $'one\n  e\u0301cole👩‍🔬\nlast' "$INPUT_BUF" 'word motion preserves prompt text'
 print -r -- "PASS: $fixture_backend grapheme=$mode editing and fallback"

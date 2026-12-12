@@ -456,7 +456,9 @@ acp_worker_request_permission() {
 
 acp_worker_main() {
   local session_id="$1" prompt="$2" cwd="$3" mcp_servers="$4"
+  local runtime_lease="${5:-}"
   local -i prompt_status=0
+  [[ -z "$runtime_lease" ]] || tool_pshd_attach "$runtime_lease"
   ACP_WORKER_ACTIVE=1
   ACP_SESSION_ID="$session_id"
   ACP_TOOL_SEQUENCE=0
@@ -491,6 +493,7 @@ acp_worker_main() {
 
 _acp_start_prompt() {
   local id_raw="$1" params="$2" session_id="" prompt="" cwd="" mcp_servers='[]'
+  local lease_fd=''
   local -a reply=()
   (( ACP_INITIALIZED )) || { _acp_error "$id_raw" -32002 "connection is not initialized"; return 1; }
   (( ! ACP_WORKER_RUNNING )) || { _acp_error "$id_raw" -32000 "another prompt is already running"; return 1; }
@@ -536,8 +539,12 @@ _acp_start_prompt() {
       _acp_error "$id_raw" -32603 'could not open input queue'; return 1
     }
   fi
-  coproc { acp_worker_main "$session_id" "$prompt" "$cwd" "$mcp_servers"; }
+  if [[ "${REMOTE_MODE:-local}" != client ]] && (( $+functions[tool_pshd_lease] )) && tool_pshd_lease; then
+    lease_fd=$REPLY
+  fi
+  coproc { acp_worker_main "$session_id" "$prompt" "$cwd" "$mcp_servers" "$lease_fd"; }
   ACP_WORKER_PID=$!
+  [[ -z "$lease_fd" ]] || exec {lease_fd}<&-
   exec {ACP_WORKER_FD}<&p
   ACP_WORKER_RUNNING=1
 }

@@ -10,24 +10,27 @@ typeset -gi fixture_calls=0
 zf_mkdir -p "$ZCODER_WORKSPACE"
 mapfile[$ZCODER_WORKSPACE/note]=$'before\n'
 typeset -g fixture_patch=$'--- a/note\n+++ b/note\n@@ -1 +1 @@\n-before\n+after\n'
-functions[_fixture_process]="${functions[tool_process_run]}"
-tool_process_run() {
+functions[_fixture_legacy_process]="${functions[tool_process_run]}"
+functions[_fixture_pshd_process]="${functions[tool_pshd_run]}"
+_fixture_patch_process() {
+  local runner="$1" process_cwd="$2" process_timeout="$3"
   (( fixture_calls++ ))
-  local process_cwd="$1" process_timeout="$2"
-  shift 2
+  shift 3
   if [[ "$fixture_phase" == check ]]; then
-    _fixture_process "$process_cwd" "$process_timeout" psh -fc 'zmodload zsh/mapfile zsh/zselect; mapfile[$1]=check; while true; do zselect -t 5; done' worker "${fixture_base}.started"
+    "$runner" "$process_cwd" "$process_timeout" psh -fc 'zmodload zsh/mapfile zsh/zselect; mapfile[$1]=check; while true; do zselect -t 5; done' worker "${fixture_base}.started"
   elif [[ "$fixture_phase" == apply && " $* " != *' --check '* ]]; then
     # Apply a real patch, then delay completion publication so cancellation
     # exercises a mutation whose effects have already reached disk.
-    _fixture_process "$process_cwd" "$process_timeout" psh -fc 'zmodload zsh/mapfile zsh/zselect; marker=$1; shift; command "$@" || exit $?; mapfile[$marker]=apply; while true; do zselect -t 5; done' worker "${fixture_base}.started" "$@"
-  else _fixture_process "$process_cwd" "$process_timeout" "$@"
+    "$runner" "$process_cwd" "$process_timeout" psh -fc 'zmodload zsh/mapfile zsh/zselect; marker=$1; shift; command "$@" || exit $?; mapfile[$marker]=apply; while true; do zselect -t 5; done' worker "${fixture_base}.started" "$@"
+  else "$runner" "$process_cwd" "$process_timeout" "$@"
   fi
 }
+tool_process_run() { _fixture_patch_process _fixture_legacy_process "$@"; }
+tool_pshd_run() { _fixture_patch_process _fixture_pshd_process "$@"; }
 functions[_fixture_input]="${functions[ui_activity_input]}"
 ui_activity_input() { _fixture_input "$@"; local -i input_result=$?; mapfile[${fixture_base}.draft]="$INPUT_BUF"; return "$input_result"; }
 command stty rows 24 cols 80 < /dev/tty
-trap 'tool_process_cleanup; ui_end' EXIT
+trap 'tool_process_cleanup; tool_pshd_close; ui_end' EXIT
 ui_init || exit 1
 ui_set_status 'Tool: apply_patch'
 tool_apply_patch "$fixture_patch"

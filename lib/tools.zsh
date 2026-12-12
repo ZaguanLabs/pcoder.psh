@@ -480,8 +480,15 @@ _tool_patch_run() {
   local patch_out="$1" patch_phase="$2"
   shift 2
   local -i patch_status=0
-  if (( ${UI_ACTIVE:-0} && $+functions[tool_process_run] )); then
-    tool_process_run "${ZCODER_WORKSPACE:A}" 120 "$@"
+  local runner=''
+  if (( $+functions[tool_pshd_available] )) && tool_pshd_available; then
+    runner=tool_pshd_run
+    set -- "${commands[$1]}" "${@[2,-1]}"
+  elif (( ${UI_ACTIVE:-0} && $+functions[tool_process_run] )); then
+    runner=tool_process_run
+  fi
+  if [[ -n "$runner" ]]; then
+    "$runner" "${ZCODER_WORKSPACE:A}" 120 "$@"
     patch_status=$?
     # Git uses 128 for ordinary fatal errors, including unsupported context
     # diffs. Signal exits start above 128 and must never trigger a retry.
@@ -638,8 +645,6 @@ tool_search() {
   _tool_resolve_existing "$requested" || return 1
   resolved_path="$REPLY"
   [[ -f "$resolved_path" || -d "$resolved_path" ]] || { _tool_fail 'search requires a regular file or directory'; return 1; }
-  zcoder_temp_path search .out || { _tool_fail "could not create private temporary storage"; return 1; }
-  out_file="$REPLY"
   search_argv=(rg --no-config --no-follow --color never --hidden --no-require-git --null)
   # Explicit glob filters use rg semantics; fixed tree exclusions come last.
   [[ -z "$glob" ]] || search_argv+=(--glob "$glob")
@@ -663,6 +668,22 @@ tool_search() {
   else
     search_argv+=(-- "${resolved_path#${${ZCODER_WORKSPACE:A}%/}/}")
   fi
+  if (( $+functions[_search_run] && $+functions[tool_pshd_available] )) && tool_pshd_available; then
+    search_argv[1]=$commands[rg]
+    _search_run _search_read_pshd "${ZCODER_WORKSPACE:A}" "$mode" "$limit" \
+      "$context_lines" "$budget" '' "$per_file" "${search_argv[@]}"
+    exit_code=$?
+    raw=$REPLY
+    if (( exit_code != 0 )); then
+      (( exit_code == 130 )) && TOOL_CANCELLED=1
+      _tool_fail "$raw"
+      return "$exit_code"
+    fi
+    _tool_succeed "$raw"
+    return 0
+  fi
+  zcoder_temp_path search .out || { _tool_fail "could not create private temporary storage"; return 1; }
+  out_file="$REPLY"
   worker_argv=(psh -df "$ZCODER_SEARCH_SCRIPT" "${ZCODER_WORKSPACE:A}" "$mode" "$limit"
     "$context_lines" "$budget" "${out_file}.err" "$per_file" "${search_argv[@]}")
   {

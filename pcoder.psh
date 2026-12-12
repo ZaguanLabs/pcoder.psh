@@ -12,7 +12,7 @@ zmodload zsh/datetime zsh/files zsh/mapfile zsh/net/tcp zsh/system zsh/zselect |
 }
 
 typeset -gr ZCODER_NAME="pcoder.psh"
-typeset -gr ZCODER_VERSION="0.25.1"
+typeset -gr ZCODER_VERSION="0.25.2"
 
 typeset -gr ZCODER_DIR="${0:A:h}"
 
@@ -29,6 +29,12 @@ zcoder_require() {
   done
 }
 
+# Claim the launcher socket before any helpers inherit it.
+if [[ -n ${PSHD_INHERITED_FD:-} ]]; then
+  zcoder_require pshd && _tool_pshd_open || exit 1
+  unset PSHD_INHERITED_FD
+fi
+
 # The mcp maintenance CLI needs only the configuration and protocol
 # libraries; scripts running `pcoder.psh mcp list` should not pay for the
 # full agent runtime.
@@ -42,7 +48,7 @@ if [[ "${1:-}" == mcp ]]; then
   exit "$mcp_status"
 fi
 
-zcoder_require util json http instructions skills transcript command_safety tools compact goal agent agent_prompts agent_lfm state input_queue agent_loop || exit $?
+zcoder_require util json http instructions skills transcript command_safety pshd search tools compact goal agent agent_prompts agent_lfm state input_queue agent_loop || exit $?
 
 # Interactive startup paints before reading workspace configuration. Finish
 # this in the parent shell before session restoration, warm-up or dispatch:
@@ -314,6 +320,7 @@ cleanup() {
   (( $+functions[relay_stop] )) && relay_stop
   (( $+functions[remote_server_stop] )) && remote_server_stop
   (( $+functions[mcp_shutdown_all] )) && mcp_shutdown_all
+  tool_pshd_close
   (( $+functions[ui_end] )) && ui_end
   zcoder_debug_close
   zcoder_runtime_cleanup

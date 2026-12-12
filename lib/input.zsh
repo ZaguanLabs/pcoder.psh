@@ -15,18 +15,22 @@ typeset -ga INPUT_PASTE_CHUNKS=()
 typeset -g INPUT_LAYOUT_BUFFER=""
 typeset -gi INPUT_LAYOUT_WIDTH=-1 INPUT_LAYOUT_POS=-1 INPUT_LAYOUT_ROWS=0
 typeset -g INPUT_EVENT_ACTION="" INPUT_EVENT_TEXT=""
-typeset -gi INPUT_GRAPHEME=0
+typeset -gi INPUT_GRAPHEME=0 INPUT_WORD_BOUNDARIES=0
 
 # Headless-safe discovery: only an already selected drawing backend can opt in.
 input_detect_boundaries() {
-  INPUT_GRAPHEME=0
+  INPUT_GRAPHEME=0 INPUT_WORD_BOUNDARIES=0
   [[ -o multibyte ]] || return 0
   local -a reply=()
   local -A input_probe=()
-  if (( $+functions[zcoder_curses_features] )) && zcoder_curses_features &&
-     (( ${reply[(Ie)grapheme_boundaries]} )) &&
-     zcoder_curses textpos input_probe x byte 0 grapheme 2>/dev/null; then
+  (( $+functions[zcoder_curses_features] )) && zcoder_curses_features || return 0
+  if (( ${reply[(Ie)grapheme_boundaries]} )) &&
+      zcoder_curses textpos input_probe x byte 0 grapheme 2>/dev/null; then
     INPUT_GRAPHEME=1
+  fi
+  if (( ${reply[(Ie)word_boundaries]} )) &&
+      zcoder_curses textword input_probe x 0 2>/dev/null; then
+    INPUT_WORD_BOUNDARIES=1
   fi
   return 0
 }
@@ -159,6 +163,69 @@ input_right() {
 input_home() { INPUT_POS=0; INPUT_GOAL_COL=-1; }
 input_end() { INPUT_POS=${#INPUT_BUF}; INPUT_GOAL_COL=-1; }
 input_clear() { INPUT_BUF=""; INPUT_POS=0; INPUT_GOAL_COL=-1; }
+
+# zdraw reports UTF-8 bytes. Keep the query on the logical line, and return
+# the resulting character offset relative to the entire prompt.
+_input_word_boundary() {
+  emulate -L zsh
+  local -i at=$1 direction=$2
+  local prefix="${INPUT_BUF[1,at]}" suffix="${INPUT_BUF[at+1,-1]}"
+  prefix=${prefix##*$'\n'}
+  suffix=${suffix%%$'\n'*}
+  local line="$prefix$suffix"
+  local -i line_start=$(( at - ${#prefix} )) byte_offset edge
+  local -A boundaries=()
+  setopt nomultibyte
+  byte_offset=${#prefix}
+  setopt multibyte
+  zcoder_curses textword boundaries "$line" "$byte_offset" 2>/dev/null || return 1
+  if (( direction < 0 )); then edge=$boundaries[previous_byte]
+  else edge=$boundaries[next_byte]
+  fi
+  setopt nomultibyte
+  prefix=${line[1,edge]}
+  setopt multibyte
+  REPLY=$(( line_start + ${#prefix} ))
+}
+
+input_move_word() {
+  emulate -L zsh
+  setopt extendedglob
+  local -i direction=$1 at target total=${#INPUT_BUF}
+  local side REPLY
+  local -a match mbegin mend reply=()
+  # Capture the text past adjacent whitespace in one match, even for large
+  # pastes. Greedy substring removal can retry at every character offset.
+  if (( direction < 0 )); then
+    side=${INPUT_BUF[1,INPUT_POS]}
+    if [[ $side == (#b)(*[^[:space:]])[[:space:]]# ]]; then side=$match[1]
+    else side=''
+    fi
+    at=${#side}
+  else
+    side=${INPUT_BUF[INPUT_POS+1,-1]}
+    [[ $side == (#b)[[:space:]]#(*) ]]
+    side=$match[1]
+    at=$(( total - ${#side} ))
+  fi
+  if (( INPUT_WORD_BOUNDARIES )) && [[ -n "$side" ]] && _input_word_boundary "$at" "$direction"; then
+    target=$REPLY
+  elif (( direction < 0 )); then
+    target=0
+    [[ $side == (#b)(*[[:space:]])[^[:space:]]# ]] && target=${#match[1]}
+  else
+    [[ $side == (#b)[^[:space:]]#(*) ]]
+    target=$(( total - ${#match[1]} ))
+  fi
+  if _input_grapheme_bounds "$target" && (( reply[1] < target )); then
+    if (( direction < 0 )); then target=$reply[1]
+    else target=$reply[2]
+    fi
+  fi
+  INPUT_POS=$target
+  INPUT_GOAL_COL=-1
+  return 0
+}
 
 input_kill_word() {
   emulate -L zsh

@@ -3,7 +3,7 @@ emulate -R zsh
 setopt extendedglob no_monitor no_notify
 zmodload zsh/curses zsh/terminfo zsh/datetime zsh/mapfile zsh/files zsh/system zsh/zselect || exit 1
 typeset -g fixture_root="$1" fixture_base="$2"
-for fixture_lib in util json mcp http instructions skills transcript command_safety tools compact goal agent agent_prompts agent_lfm state agent_loop input terminal process ui overlays; do
+for fixture_lib in util json mcp http instructions skills transcript command_safety tools search compact goal agent agent_prompts agent_lfm state agent_loop input terminal process ui overlays; do
   source "$fixture_root/lib/${fixture_lib}.zsh"
 done
 typeset -g ZCODER_NAME=zcoder ZCODER_VERSION=test ZCODER_MODEL=fixture ZCODER_PROFILE=coding REMOTE_MODE=local
@@ -48,7 +48,7 @@ agent_ollama_chat() {
   return 0
 }
 command stty rows 24 cols 80 < /dev/tty || exit 1
-trap 'tool_process_cleanup; ui_end' EXIT
+trap 'tool_process_cleanup; tool_pshd_close; ui_end' EXIT
 input_reset; transcript_reset
 ui_init || exit 1
 agent_user_turn 'Run the two approved commands.'
@@ -57,8 +57,15 @@ mapfile[${fixture_base}.history]="${(F)AGENT_MESSAGES}"
 TOOL_CANCELLED=0
 mapfile[${fixture_base}.search-input]='process needle'
 fixture_processes=0
-tool_dispatch search '{"query":"process needle","path":"process-pty.search-input"}'
+ZCODER_PROCESS_BACKEND=legacy tool_dispatch search '{"query":"process needle","path":"process-pty.search-input"}'
 mapfile[${fixture_base}.search]="${TOOL_RESULT_OK}:${fixture_processes}:$TOOL_RESULT"
+if ZCODER_PROCESS_BACKEND=auto tool_pshd_available; then
+  fixture_processes=0
+  ZCODER_PROCESS_BACKEND=auto tool_dispatch search '{"query":"process needle","path":"process-pty.search-input"}'
+  mapfile[${fixture_base}.pshd_search]="${TOOL_RESULT_OK}:${fixture_processes}:$TOOL_RESULT"
+else
+  mapfile[${fixture_base}.pshd_search]=unavailable
+fi
 ZCODER_PROFILE=sysadmin; ZCODER_COMMAND_POLICY=allow; fixture_processes=0
 tool_dispatch run_command '{"command":"print must-ask-again"}'
 mapfile[${fixture_base}.sysadmin_denied]="${TOOL_RESULT_OK}:${fixture_processes}"

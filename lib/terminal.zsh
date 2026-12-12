@@ -347,6 +347,10 @@ _terminal_keyboard_event() {
         printf -v terminal_byte '%b' "$char"
       elif (( modifiers == 2 && code >= 49 && code <= 55 )); then
         TERMINAL_INPUT_QUEUE+=($'\e' '' '' "$(( code - 48 ))" '' '')
+      elif (( modifiers == 2 && code == 98 )); then
+        terminal_key=WORD_LEFT
+      elif (( modifiers == 2 && code == 102 )); then
+        terminal_key=WORD_RIGHT
       elif (( modifiers <= 1 )); then
         # Associated text can contain several scalars; feed characters through
         # the same queue used by legacy input without exposing control bytes.
@@ -359,8 +363,8 @@ _terminal_keyboard_event() {
   return 0
 }
 
-# Queue complete ordinary escape sequences unchanged. Consume DECRPM replies
-# before any editor, palette, or approval callback can interpret their final y.
+# Queue ordinary escape sequences and normalize word-motion chords. Consume
+# DECRPM replies before any input callback can interpret their final y.
 # The queue stores character/key/mouse triples; it never evaluates input text.
 terminal_filter_input() {
   emulate -L zsh
@@ -415,6 +419,16 @@ terminal_filter_input() {
     return 0
   fi
   TERMINAL_SEQUENCE+="$byte"
+  if [[ "$TERMINAL_SEQUENCE" == ($'\eb'|$'\ef') ]] &&
+     (( EPOCHREALTIME - TERMINAL_ESCAPE_AT < 0.05 )); then
+    case "$TERMINAL_SEQUENCE" in
+      $'\eb') event_key=WORD_LEFT ;;
+      $'\ef') event_key=WORD_RIGHT ;;
+    esac
+    TERMINAL_INPUT_QUEUE+=('' "$event_key" '')
+    TERMINAL_SEQUENCE=''
+    return 0
+  fi
   if [[ "$TERMINAL_SEQUENCE" == $'\e[' ]]; then return 0; fi
   if [[ "$TERMINAL_SEQUENCE" == $'\e['* ]]; then
     # A CSI ends at its first ASCII final byte. Keep memory bounded even when a

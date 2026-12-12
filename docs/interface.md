@@ -63,6 +63,11 @@ mode. Stock curses and unavailable native queries retain character editing.
 This changes editing boundaries only; wrapping and cursor columns still follow
 the system's cell widths, which can differ from an emulator's emoji shaping.
 
+Alt+B and Alt+F move backward and forward across words in the prompt, including
+across line breaks. Compatible zdraw builds use Unicode word boundaries, so
+joined emoji stay together and punctuation in paths can provide a stop. Older
+builds and stock curses move across whitespace-delimited runs.
+
 The interface includes:
 
 - a header with the model, Ollama host or remote server, workspace, and status
@@ -389,6 +394,14 @@ entry labelled `receiving`. Reasoning remains separately foldable. The completed
 validated answer replaces the preview in that same entry. Tool calls wait for
 the final stream record before entering the usual validation and approval path.
 
+With pshd and libcurl, the interactive client reads Ollama responses one line
+at a time. It rejoins oversized records across events before decoding JSON.
+Packaged rc8 builds and rc9 build `02ff640d29a2` use raw HTTP chunks instead.
+Both paths check the delivered byte count and the final Ollama record before
+accepting the response. Large uploads use a temporary file in private runtime storage.
+If the shell lacks the native transport or a proxy could change the direct
+route, pcoder uses its existing TCP worker.
+
 Escape or a failed connection leaves any displayed fragment labelled as partial
 text. Partial text is not added to the model's conversation history. A saved
 in-flight preview restores as interrupted if the session ends unexpectedly.
@@ -442,15 +455,19 @@ and keeps the patch-retry guard active. A cancelled application may already have
 changed files; inspect the working tree before retrying. Patch scratch files are
 cleaned on both completion and cancellation.
 
-MCP tool calls keep their persistent stdio broker while the UI polls for a reply.
+On pshd, each connected MCP server has its own persistent stdio stream.
+The shared event loop keeps replies separate while handling terminal input.
+Older builds use a broker process per server. The supervisor starts with a
+snapshot of the environment and strips common API credentials. Configure any
+required credentials explicitly in the server's private user configuration.
 Escape disconnects the affected server, ends the tool round, and reports an
 uncertain outcome. An external action may already have completed or may continue
 after disconnection. Calls that time out also disconnect. The next turn or an
 explicit MCP reconnect starts a fresh connection; cancelled requests are not
 replayed. External-write approval still happens before the request is sent.
-MCP broker startup, protocol negotiation, and paginated tool discovery also
+MCP startup, protocol negotiation, and paginated tool discovery also
 allow draft editing, folding, and resizing. Escape stops connection preparation,
-closes the affected broker, and skips remaining servers in that connection pass.
+closes the affected connection, and skips remaining servers in that connection pass.
 If this happens while preparing a prompt or warm-up, no model request is sent.
 Tool pages are published only after discovery completes. Cancellation or a
 broken transport never triggers legacy protocol fallback. Restarting a server
@@ -507,6 +524,7 @@ Window resizing and changing the prompt's height rebuild the layout as needed.
 | Page Up / Page Down | Scroll the transcript |
 | Ctrl+U | Clear the input |
 | Ctrl+W | Delete the previous word |
+| Alt+B / Alt+F | Move backward / forward by one word in the prompt |
 | Up / Down | Cycle slash suggestions; otherwise move inside input/history, or select a transcript entry |
 | Ctrl+Q / Ctrl+D | Exit |
 

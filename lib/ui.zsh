@@ -1369,6 +1369,8 @@ ui_editor_input() {
   elif [[ "$key" == DC || "$key" == DELETE ]]; then input_delete
   elif [[ "$key" == LEFT ]]; then input_left
   elif [[ "$key" == RIGHT ]]; then input_right
+  elif [[ "$key" == WORD_LEFT ]]; then input_move_word -1
+  elif [[ "$key" == WORD_RIGHT ]]; then input_move_word 1
   elif [[ "$key" == HOME || "$ch" == $'\x01' ]]; then input_home
   elif [[ "$key" == END || "$ch" == $'\x05' ]]; then input_end
   elif [[ "$ch" == $'\x15' || "$ch" == $'\x03' ]]; then input_clear

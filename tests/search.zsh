@@ -2,7 +2,7 @@
 search_tests() {
   emulate -L zsh
   (( $+commands[rg] )) || return 0
-  local fixture="$TEST_TMP/search-tests"
+  local ZCODER_PROCESS_BACKEND="$1" fixture="$TEST_TMP/search-tests-$1"
   local ZCODER_WORKSPACE="$fixture/workspace" ZCODER_COMMAND_POLICY=deny
   local ZCODER_MAX_TOOL_OUTPUT=32768 UI_ACTIVE=0 AGENT_TOOL_PHASE=full
   local result='' unusual=$'odd:name\nwith space.zsh' repeated='' sample='' item=''
@@ -158,16 +158,22 @@ search_tests() {
       TOOL_PROCESS_OUTPUT=$(command "$@")
     }
     UI_ACTIVE=1
-    tool_search needle src/a.zsh 5 false content '' '' 1
+    ZCODER_PROCESS_BACKEND=legacy tool_search needle src/a.zsh 5 false content '' '' 1
     assert_success 'interactive search uses the bounded worker' $?
     assert_eq "$result" "$TOOL_RESULT" 'headless and interactive search produce identical evidence'
     tool_process_run() { TOOL_PROCESS_CANCELLED=1; TOOL_PROCESS_ERROR=''; TOOL_PROCESS_OUTPUT=''; return 130; }
-    tool_search needle . 5
+    ZCODER_PROCESS_BACKEND=legacy tool_search needle . 5
     assert_eq 130 "$?" 'interactive cancellation retains its status'
     assert_eq 1 "$TOOL_CANCELLED" 'interactive cancellation reaches the agent'
   } always {
     if (( saved_runner_exists )); then functions[tool_process_run]="$saved_runner"; else unfunction tool_process_run; fi
   }
 }
-search_tests
+search_tests legacy
+source "$PROJECT_DIR/lib/pshd.zsh"
+source "$PROJECT_DIR/lib/search.zsh"
+if tool_pshd_available; then
+  search_tests auto
+  tool_pshd_close
+fi
 unfunction search_tests

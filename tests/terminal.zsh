@@ -75,7 +75,7 @@ assert_eq supported "$TERMINAL_SYNC_STATE" "a fragmented reply survives resize a
 assert_eq 0 "${#TERMINAL_INPUT_QUEUE}" "fragmented replies never leak their final y"
 
 TERMINAL_SYNC_ENABLED=0
-terminal_test_text=$'a\e[13;2u\e\r\e[200~literal\e[?2026;2$y\nnext\e[201~z'
+terminal_test_text=$'a\e[13;2u\e\r\e[200~literal\e[?2026;2$y\nnext\eb\ef\e[201~z'
 terminal_test_feed "$terminal_test_text"
 terminal_test_result=''
 while (( ${#TERMINAL_INPUT_QUEUE} )); do
@@ -336,7 +336,20 @@ for terminal_pty_mode in "${terminal_pty_modes[@]}"; do
     terminal_pty_wait "$terminal_pty_base.cursor" 3
     assert_success 'the real editor moves its caret past a newly joined emoji' $?
   fi
+  zpty -w -n terminal-ui $'\x15one two\eb'
+  terminal_pty_wait "$terminal_pty_base.cursor" 4
+  assert_success "$terminal_pty_mode receives Alt+B as backward word motion" $?
+  zpty -w -n terminal-ui $'\ef'
+  terminal_pty_wait "$terminal_pty_base.cursor" 7
+  assert_success "$terminal_pty_mode receives Alt+F as forward word motion" $?
+  assert_eq 'one two' "${mapfile[$terminal_pty_base.draft]}" 'word chords only move the prompt caret'
   if [[ ${mapfile[$terminal_pty_base.can_keyboard]:-0} == 1 ]]; then
+    zpty -w -n terminal-ui $'\e[98;3u'
+    terminal_pty_wait "$terminal_pty_base.cursor" 4
+    assert_success 'Kitty Alt+B moves backward by a word' $?
+    zpty -w -n terminal-ui $'\e[102;3u'
+    terminal_pty_wait "$terminal_pty_base.cursor" 7
+    assert_success 'Kitty Alt+F moves forward by a word' $?
     zpty -w -n terminal-ui $'\e[117;5u\e[97;1;97u\e[13;2u\e[98;1;98u\e[13;3u\e[13;3:3u\e[99;1;99u'
     terminal_pty_wait "$terminal_pty_base.draft" $'a\nb\nc'
     assert_success 'real Kitty packets preserve typing, Ctrl-U, Shift-Enter and Alt-Enter without release duplication' $?

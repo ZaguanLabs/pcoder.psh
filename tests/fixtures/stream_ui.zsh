@@ -3,7 +3,7 @@ emulate -R zsh
 setopt extendedglob no_monitor no_notify
 zmodload zsh/curses zsh/terminfo zsh/datetime zsh/mapfile zsh/files zsh/system zsh/zselect zsh/net/tcp || exit 1
 typeset -g fixture_root="$1" fixture_base="$2"
-for fixture_lib in util json mcp http instructions skills transcript command_safety tools compact goal agent agent_prompts agent_lfm state agent_loop input terminal ui overlays stream; do
+for fixture_lib in util json mcp pshd http instructions skills transcript command_safety tools compact goal agent agent_prompts agent_lfm state agent_loop input terminal ui overlays stream; do
   source "$fixture_root/lib/${fixture_lib}.zsh"
 done
 typeset -g ZCODER_NAME=zcoder ZCODER_VERSION=test ZCODER_MODEL=fixture ZCODER_PROFILE=coding REMOTE_MODE=local
@@ -84,6 +84,7 @@ fixture_server_pid=$!
 ztcp -c "$fixture_listener"
 fixture_cleanup() {
   http_async_cancel fixture_cleanup
+  tool_pshd_close
   ui_end
   kill -TERM "$fixture_server_pid" 2>/dev/null || true
   wait "$fixture_server_pid" 2>/dev/null
@@ -100,7 +101,13 @@ agent_stream_preview() {
   mapfile[${fixture_base}.preview]="$AGENT_STREAM_CONTENT"
   mapfile[${fixture_base}.history_count]="${#AGENT_MESSAGES}"
   mapfile[${fixture_base}.tool_count]="${#${(M)UI_ROLES:#tool}}"
+}
+functions[_fixture_input]="$functions[ui_activity_input]"
+ui_activity_input() {
+  _fixture_input "$@"
+  local -i input_result=$?
   mapfile[${fixture_base}.draft]="$INPUT_BUF"
+  return "$input_result"
 }
 command stty rows 24 cols 80 < /dev/tty || exit 1
 input_reset; transcript_reset

@@ -113,6 +113,7 @@ cleanup_tests() {
     wait "$TEST_RELAY_PEER_PID" 2>/dev/null || true
   fi
   relay_stop 2>/dev/null || true
+  (( $+functions[tool_pshd_close] )) && tool_pshd_close
   zcoder_debug_close 2>/dev/null || true
   zcoder_runtime_cleanup 2>/dev/null || true
   [[ -n "$TEST_TMP" && -d "$TEST_TMP" ]] && zf_rm -rf -- "$TEST_TMP" 2>/dev/null
@@ -656,6 +657,7 @@ fi
 
 test_section search
 source "${TEST_DIR}/search.zsh"
+source "${TEST_DIR}/pshd.zsh"
 test_section core
 
 mapfile[$TEST_TMP/src/replace.txt]=$'mode=old\n'
@@ -944,7 +946,7 @@ assert_contains "$TOOL_RESULT" "fixture call completed" "confirmed external MCP 
 unfunction ui_confirm_external_action
 ZCODER_COMMAND_POLICY="$saved_command_policy"
 
-mcp_connect legacy
+ZCODER_PROCESS_BACKEND=legacy mcp_connect legacy
 assert_success "legacy stdio MCP server connects after the discovery probe" $?
 assert_eq "$MCP_VERSION_LEGACY" "${MCP_PROTOCOL[legacy]}" "initialize negotiates the 2025 protocol"
 assert_contains "${mapfile[$mcp_legacy_log]}" '"method":"initialize"' "legacy negotiation sends initialize after unsupported discovery"
@@ -957,8 +959,12 @@ modern_broker_pid="${MCP_BROKER_PID[modern]}"
 legacy_broker_pid="${MCP_BROKER_PID[legacy]}"
 mcp_shutdown_all
 assert_eq "0" "${#MCP_BROKER_PID}" "MCP shutdown clears every broker process"
-kill -0 "$modern_broker_pid" 2>/dev/null
-assert_failure "MCP shutdown reaps the modern broker" $?
+if [[ -n "$modern_broker_pid" ]]; then
+  kill -0 "$modern_broker_pid" 2>/dev/null
+  assert_failure "MCP shutdown reaps the modern broker" $?
+else
+  assert_eq 0 "${#MCP_STREAM_ID}" "MCP shutdown releases native streams"
+fi
 kill -0 "$legacy_broker_pid" 2>/dev/null
 assert_failure "MCP shutdown reaps the legacy broker" $?
 cli_output="$(mcp_cli add --scope project --env FIXTURE_MODE=cli cli-server -- psh "$mcp_fixture" legacy)"

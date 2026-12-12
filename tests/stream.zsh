@@ -179,6 +179,74 @@ zf_rmdir "${stream_failed_base}.body"
 functions[http_request]="${functions[_stream_saved_request]}"
 unfunction _stream_saved_request
 
+# A line can cross credit windows in the middle of a UTF-8 character.
+# The final record may arrive without LF and must be decoded at http_done.
+(
+  trap - EXIT INT TERM
+  UI_ACTIVE=0
+  local PSHD_BIN=/fixture/libexec/pshd PSHD_BUILD_ID=''
+  local -i polls=0 credited=0 total
+  local -a frames=(
+    $'{"message":{"content":"first"},"done":false}\n'
+    $'{"message":{"content":"\xe7'
+    $'\x95\x8c"},"done":false}\n'
+    '{"message":{"content":"!"},"done":true}'
+  )
+  _http_byte_length "${(j::)frames}"
+  total=$REPLY
+  ui_activity_begin() { return 0; }
+  ui_activity_end() { return 0; }
+  pshd_http() { [[ $1 == -l ]] || exit 2; REPLY=42; }
+  _tool_pshd_poll() {
+    (( ++polls ))
+    if (( polls <= ${#frames} )); then
+      PSHD_EVENT=http_data PSHD_OUTPUT=$frames[polls]
+    else
+      [[ $AGENT_STREAM_CONTENT == first界 && $AGENT_STREAM_DONE == 0 ]] || exit 3
+      PSHD_EVENT=http_done PSHD_HTTP_STATUS=200 PSHD_BYTES=$total
+    fi
+  }
+  pshd_credit() { (( credited += $2 )); }
+  _agent_stream_pshd '{}' localhost:11434 &&
+    [[ $AGENT_STREAM_CONTENT == 'first界!' && $AGENT_STREAM_RECORDS == 3 &&
+       $AGENT_STREAM_DONE == 1 && -z $AGENT_STREAM_BUFFER && $credited == $total ]]
+)
+assert_success 'native line mode rejoins split UTF-8, credits bytes and accepts a final record without LF' $?
+
+# Simulate a successful transfer that silently dropped a middle record. Even
+# valid final JSON cannot authorize dispatch if the byte counts disagree.
+(
+  trap - EXIT INT TERM
+  UI_ACTIVE=0
+  local PSHD_BUILD_ID=02ff640d29a2
+  local -i calls=0 polls=0 credited=0
+  local uploaded='' payload="${(l:1100000::x:)}" final=$'{"done":true}\n'
+  ui_activity_begin() { return 0; }
+  ui_activity_end() { return 0; }
+  pshd_http() {
+    (( ++calls ))
+    [[ $1 == -s ]] || exit 2
+    while (( $# )) && [[ $1 != --data-file ]]; do shift; done
+    uploaded=$2
+    [[ -f $uploaded && ${mapfile[$uploaded]} == "$payload" ]] || exit 3
+    REPLY=42
+  }
+  _tool_pshd_poll() {
+    [[ $1 == 42 ]] || exit 4
+    case $(( ++polls )) in
+      1) PSHD_EVENT=http_head PSHD_HTTP_STATUS=200 ;;
+      2) PSHD_EVENT=http_data PSHD_OUTPUT=$final ;;
+      3) PSHD_EVENT=http_done PSHD_HTTP_STATUS=200 PSHD_BYTES=1200034 PSHD_TRUNCATED=0 ;;
+      *) exit 5 ;;
+    esac
+  }
+  pshd_credit() { credited=$2; }
+  _agent_stream_pshd "$payload" localhost:11434
+  [[ $? == 1 && $HTTP_ERROR == 'Incomplete Ollama stream'* && -z $HTTP_BODY &&
+     $calls == 1 && $credited == ${#final} && ! -e $uploaded ]]
+)
+assert_success 'native streaming checks byte totals after done, removes large uploads and never retries a submitted POST' $?
+
 test_integration stream || return 0
 
 typeset -g stream_pty_base="$TEST_TMP/stream-pty" stream_pty_output="" stream_pty_chunk=""

@@ -1,5 +1,5 @@
 # Incremental HTTP framing and Ollama NDJSON. Only the parent updates the TUI;
-# the existing request worker appends decoded bytes to private request storage.
+# pshd and the legacy worker spool share the same record decoder.
 typeset -g HTTP_STREAM_WIRE="" HTTP_STREAM_STATE=headers HTTP_STREAM_OUTPUT=""
 typeset -gi HTTP_STREAM_LEFT=0 HTTP_STREAM_BYTES=0
 typeset -g AGENT_STREAM_BUFFER="" AGENT_STREAM_CONTENT="" AGENT_STREAM_THINKING="" AGENT_STREAM_CALLS=""
@@ -198,8 +198,8 @@ agent_stream_record() {
 # Incomplete UTF-8 and JSON remain buffered until their newline arrives.
 agent_stream_drain() {
   emulate -L zsh
-  local chunk="" record=""
-  local -i read_status=0 count=0
+  local chunk=""
+  local -i read_status=0
   [[ -n "$AGENT_STREAM_BASE" && "$AGENT_STREAM_BASE" == "$HTTP_ASYNC_BASE" && -n "$HTTP_ASYNC_STREAM_FD" ]] || {
     AGENT_STREAM_ERROR="stale Ollama stream request"; return 1
   }
@@ -212,9 +212,18 @@ agent_stream_drain() {
     else AGENT_STREAM_ERROR="could not read Ollama stream spool"; return 1
     fi
   fi
+  _agent_stream_parse_buffer
+}
+
+_agent_stream_parse_buffer() {
+  emulate -L zsh
+  setopt nomultibyte
+  local record
+  local -i count=0
   while [[ "$AGENT_STREAM_BUFFER" == *$'\n'* ]] && (( count < 64 )); do
     record="${AGENT_STREAM_BUFFER%%$'\n'*}"
-    AGENT_STREAM_BUFFER="${AGENT_STREAM_BUFFER#*$'\n'}"
+    (( ${#record} <= 8388608 )) || { AGENT_STREAM_ERROR="Ollama stream record exceeds 8 MiB"; return 1; }
+    AGENT_STREAM_BUFFER="${AGENT_STREAM_BUFFER[${#record}+2,-1]}"
     agent_stream_record "$record" || return 1
     (( count++ ))
   done
@@ -247,6 +256,10 @@ agent_stream_ready() {
   (( AGENT_STREAM_EOF )) || return 1
   # Let collection report a transport error or a worker crash accurately.
   [[ -f "${HTTP_ASYNC_BASE}.done" && "${mapfile[${HTTP_ASYNC_BASE}.status]:-1}" == 0 ]] || return 0
+  _agent_stream_finish
+}
+
+_agent_stream_finish() {
   if [[ -n "${AGENT_STREAM_BUFFER//[[:space:]]/}" ]]; then
     agent_stream_record "$AGENT_STREAM_BUFFER" || return 0
     AGENT_STREAM_BUFFER=""
@@ -276,10 +289,153 @@ agent_stream_interrupt() {
   ui_draw_chat
 }
 
+# In line mode each event ends at LF or carries a fragment of one record.
+# Join fragments only once, even when a UTF-8 character crosses the boundary.
+_agent_stream_receive() {
+  local PSHD_EVENT PSHD_OUTPUT PSHD_ERROR PSHD_HTTP_STATUS PSHD_BYTES
+  local PSHD_TRUNCATED PSHD_CANCELLED PSHD_TIMED_OUT REPLY
+  local -a fragments=()
+  local -i received=0 poll_status preview_records=0 line_bytes=0
+  local -F deadline=$(( EPOCHREALTIME + HTTP_READ_TIMEOUT )) preview_at=0
+  while true; do
+    if (( EPOCHREALTIME >= deadline )); then
+      AGENT_STREAM_ERROR="Ollama stream timed out after ${HTTP_READ_TIMEOUT}s"
+      return 1
+    fi
+    if (( AGENT_STREAM_RECORDS != preview_records && EPOCHREALTIME >= preview_at )); then
+      agent_stream_preview
+      preview_records=$AGENT_STREAM_RECORDS
+      preview_at=$(( EPOCHREALTIME + 0.04 ))
+    fi
+    if [[ $AGENT_STREAM_BUFFER == *$'\n'* ]]; then
+      # More than one batch in a single chunk. Service keys between batches.
+      ui_poll_activity 0 || return $?
+    else
+      _tool_pshd_poll "$stream_id"
+      poll_status=$?
+      case $poll_status in
+        0) ;;
+        3|4) continue ;;
+        130) return 130 ;;
+        2) tool_pshd_close; AGENT_STREAM_ERROR='Lost the pshd HTTP connection'; return 1 ;;
+        *) AGENT_STREAM_ERROR='Could not read the Ollama stream'; return 1 ;;
+      esac
+      deadline=$(( EPOCHREALTIME + HTTP_READ_TIMEOUT ))
+      case $PSHD_EVENT in
+        http_head)
+          [[ $PSHD_HTTP_STATUS == 200 ]] || { AGENT_STREAM_ERROR="Ollama HTTP error: $PSHD_HTTP_STATUS"; return 1; }
+          continue ;;
+        http_data)
+          _http_byte_length "$PSHD_OUTPUT"
+          (( received += REPLY ))
+          (( received <= 67108864 )) || { AGENT_STREAM_ERROR='Ollama stream exceeds 64 MiB'; return 1; }
+          (( line_bytes += REPLY ))
+          pshd_credit "$stream_id" "$REPLY" || {
+            tool_pshd_close
+            AGENT_STREAM_ERROR='Lost the pshd HTTP connection'
+            return 1
+          }
+          if [[ $1 == -l ]]; then
+            if [[ $PSHD_OUTPUT == *$'\n' ]]; then
+              (( line_bytes <= 8388609 )) || { AGENT_STREAM_ERROR='Ollama stream record exceeds 8 MiB'; return 1; }
+              agent_stream_record "${(j::)fragments}${PSHD_OUTPUT%$'\n'}" || return 1
+              fragments=()
+              line_bytes=0
+            else
+              (( line_bytes <= 8388608 )) || { AGENT_STREAM_ERROR='Ollama stream record exceeds 8 MiB'; return 1; }
+              fragments+=("$PSHD_OUTPUT")
+            fi
+            continue
+          fi
+          AGENT_STREAM_BUFFER+="$PSHD_OUTPUT" ;;
+        http_done)
+          stream_id=''
+          if [[ -n $PSHD_ERROR || $PSHD_HTTP_STATUS != 200 ]] ||
+             (( PSHD_TRUNCATED || PSHD_CANCELLED || PSHD_TIMED_OUT || received != PSHD_BYTES )); then
+            AGENT_STREAM_ERROR="Incomplete Ollama stream (HTTP $PSHD_HTTP_STATUS, $received/$PSHD_BYTES bytes)${PSHD_ERROR:+: $PSHD_ERROR}"
+            return 1
+          fi
+          (( ${#fragments} )) && AGENT_STREAM_BUFFER="${(j::)fragments}"
+          _agent_stream_finish
+          [[ -z $AGENT_STREAM_ERROR ]] || return 1
+          agent_stream_preview
+          return 0 ;;
+        *) AGENT_STREAM_ERROR='Unexpected pshd HTTP event'; return 1 ;;
+      esac
+    fi
+    _agent_stream_parse_buffer || return 1
+  done
+}
+
+_agent_stream_pshd() {
+  emulate -L zsh
+  local payload=$1 host=$2 upload='' stream_id='' REPLY PSHD_ERROR='' http_mode=-l
+  local -a body
+  local -i TOOL_PSHD_BUSY=1 rc=0 started=0
+  HTTP_BODY='' HTTP_ERROR=''
+  _http_byte_length "$payload"
+  if (( REPLY > 1000000 )); then
+    # Leave space for headers and the URL in the 1 MiB protocol frame.
+    zcoder_temp_path ollama .json || { HTTP_ERROR='Could not create private upload storage'; return 1; }
+    upload=$REPLY
+    body=(--data-file "$upload")
+  else
+    body=(-d "$payload")
+  fi
+  {
+    if [[ -n $upload ]] && ! zcoder_write_text_file "$upload" "$payload"; then
+      HTTP_ERROR='Could not write private Ollama upload'
+      return 1
+    fi
+    # These packaged daemons can drop oversized lines. The fix did not
+    # change the protocol or capability bits (docs/psh-pshd-http-line-loss.md).
+    if [[ ${PSHD_BUILD_ID:-} == 02ff640d29a2 ||
+          ${PSHD_BIN:-${module_path[1]}} == */1.0.0-rc(8-*|9-02ff640d29a2)/* ]]; then
+      http_mode=-s
+    fi
+    pshd_http "$http_mode" -m 65536 -X POST -H 'Content-Type: application/json' -H 'Accept: application/x-ndjson' \
+      -H 'Expect:' "${body[@]}" "http://$host/api/chat" || rc=$?
+    if (( rc )); then
+      # Only a pre-submission rejection can fall back without replaying a POST.
+      [[ $rc == 1 && $PSHD_ERROR == 'libcurl unavailable' ]] && return 125
+      (( rc == 2 )) && tool_pshd_close
+      HTTP_ERROR="${PSHD_ERROR:-Could not submit the Ollama stream}"
+      return 1
+    fi
+    stream_id=$REPLY
+    agent_stream_reset
+    started=1
+    ui_activity_begin
+    _agent_stream_receive "$http_mode" || rc=$?
+    if (( rc )); then
+      AGENT_ESTIMATED_TOKENS=$AGENT_STREAM_CONTEXT_BASE
+      (( rc == 130 )) && AGENT_CANCELLED=1
+      HTTP_ERROR="${AGENT_STREAM_ERROR:-Ollama stream cancelled}"
+      agent_stream_interrupt
+      return "$rc"
+    fi
+    agent_stream_response
+    HTTP_BODY=$REPLY
+    return 0
+  } always {
+    [[ -z "$stream_id" ]] || tool_pshd_cancel "$stream_id"
+    [[ -z "$upload" ]] || zf_rm -f -- "$upload"
+    (( started )) && ui_activity_end
+  }
+}
+
 agent_stream_chat() {
+  setopt localoptions extendedglob
   local payload="$1" host="$2" saved_error=""
   local -i wait_status=0 request_status=0
   agent_stream_interrupt "Response was not accepted; partial text only."
+  # Preserve the direct TCP route when libcurl might inherit a proxy.
+  if [[ -z ${http_proxy:-}${ALL_PROXY:-}${all_proxy:-} && $host == [[:alnum:]._-]##:<-> ]] &&
+     (( $+functions[tool_pshd_available] )) && tool_pshd_available && (( $+builtins[pshd_http] )); then
+    _agent_stream_pshd "$payload" "$host"
+    request_status=$?
+    (( request_status == 125 )) || return "$request_status"
+  fi
   http_async_stream_start POST /api/chat "$payload" "$host" || return 1
   agent_stream_reset
   ui_wait_for_generation

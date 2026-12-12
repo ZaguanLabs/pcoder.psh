@@ -103,7 +103,7 @@ tool_process_run() {
   return 124
 }
 UI_ACTIVE=1
-tool_apply_patch $'--- a/note\n+++ b/note\n@@ -1 +1 @@\n-before\n+after\n'
+ZCODER_PROCESS_BACKEND=legacy tool_apply_patch $'--- a/note\n+++ b/note\n@@ -1 +1 @@\n-before\n+after\n'
 assert_eq 124 "$?" "patch timeouts retain their distinct failure status"
 assert_eq 1 "$tool_wait_process_calls" "patch timeouts never invoke another engine"
 assert_eq 1 "$TOOL_PATCH_RETRY_REQUIRED" "patch timeouts preserve the parent retry guard"

@@ -151,11 +151,13 @@ _remote_server_reap_worker() {
 _remote_server_turn_worker() {
   local prompt="$1" session_id="$2" connection_fd="${3:-}" structured_events="${4:-0}" queued_continuation="${5:-0}" exit_code=0
   local AGENT_OPEN_DOCUMENTS="${6:-}"
+  local runtime_lease="${7:-}"
   # Headless launchers may discard stderr. Keep shell and module diagnostics
   # alongside the request trace when the operator has enabled debug logging.
   if (( ZCODER_DEBUG_ACTIVE )); then exec 2>&$ZCODER_DEBUG_FD; fi
-  trap 'mcp_shutdown_all >/dev/null 2>&1 || true' EXIT
+  trap 'mcp_shutdown_all >/dev/null 2>&1 || true; if (( $+functions[tool_pshd_close] )); then tool_pshd_close; fi' EXIT
   trap 'exit 130' INT TERM HUP
+  [[ -z "$runtime_lease" ]] || tool_pshd_attach "$runtime_lease"
   _http_close_inherited_fds "$REMOTE_LISTEN_FD" "$connection_fd" "${(@k)REMOTE_CONNECTION_PHASE}"
   REMOTE_CONNECTION_PHASE=()
   REMOTE_LISTEN_FD=""
@@ -206,14 +208,25 @@ _remote_server_turn_worker() {
   return "$exit_code"
 }
 
+_remote_server_spawn_turn() {
+  local lease_fd='' worker_pid=''
+  if (( $+functions[tool_pshd_lease] )) && tool_pshd_lease; then
+    lease_fd=$REPLY
+  fi
+  (_remote_server_turn_worker "$@" "$lease_fd") &
+  worker_pid=$!
+  [[ -z "$lease_fd" ]] || exec {lease_fd}<&-
+  REPLY=$worker_pid
+}
+
 _remote_server_start_turn() {
   local prompt="$1" connection_fd="${2:-}" structured_events="${3:-0}" pid=""
   REMOTE_TURN_ID="${4:-${EPOCHSECONDS}_${RANDOM}}"
   _remote_server_clear_turn_runtime
   mapfile[$REMOTE_RUNTIME_DIR/active_structured_events]="$structured_events" || return 1
   input_queue_open "$REMOTE_SESSION_ID" "$REMOTE_TURN_ID" || return 1
-  (_remote_server_turn_worker "$prompt" "$REMOTE_SESSION_ID" "$connection_fd" "$structured_events" 0 "${5:-}") &
-  pid=$!
+  _remote_server_spawn_turn "$prompt" "$REMOTE_SESSION_ID" "$connection_fd" "$structured_events" 0 "${5:-}"
+  pid=$REPLY
   mapfile[$REMOTE_RUNTIME_DIR/active.pid]="$pid" || { kill -TERM "$pid" 2>/dev/null; return 1; }
   REPLY="$REMOTE_TURN_ID"
 }
@@ -287,8 +300,8 @@ _remote_server_cancel_turn() {
     if (( queue_result == 1 )) && input_queue_open "$REMOTE_SESSION_ID" "$REMOTE_TURN_ID"; then
       # Keep this turn's event cursor and queue scope. Older abandoned input
       # stays paused, and the client keeps polling the same event stream.
-      (_remote_server_turn_worker '' "$REMOTE_SESSION_ID" "$connection_fd" "$structured_events" 1) &
-      pid=$!
+      _remote_server_spawn_turn '' "$REMOTE_SESSION_ID" "$connection_fd" "$structured_events" 1 ''
+      pid=$REPLY
       if ! zcoder_write_text_file "$REMOTE_RUNTIME_DIR/active.pid" "$pid"; then
         kill -TERM "$pid" 2>/dev/null
         wait "$pid" 2>/dev/null || true

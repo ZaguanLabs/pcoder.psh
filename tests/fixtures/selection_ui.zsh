@@ -85,7 +85,13 @@ while true; do
   else
     ui_poll_resize
     zcoder_curses timeout input_win 100
+    # A delayed Kitty query timeout can arrive between two mouse snapshots.
+    # It consumed this read, leaving the test's queued input for the next one.
+    keyboard_before=$TERMINAL_KEYBOARD_STATE
     terminal_read_event input_win local_ch local_key local_mouse
+    if [[ $keyboard_before == pending && $TERMINAL_KEYBOARD_STATE == unavailable ]]; then
+      terminal_read_event input_win local_ch local_key local_mouse
+    fi
     [[ $local_key == RESIZE ]] && { UI_RESIZE_PENDING=1; ui_poll_resize; }
     [[ $local_ch == $'\x19' ]] && ui_copy_view
   fi

@@ -44,11 +44,13 @@ ui_append_message assistant 'Fold this entry.'
 ui_init || exit 1
 mapfile[$fixture_base.tty]="$TTY"
 mapfile[$fixture_base.phase]=startup
-mcp_connect_all
-mapfile[$fixture_base.start_cancelled]="$?:${MCP_CONNECT_CANCELLED}:${#MCP_BROKER_PID}:${fixture_second}:${UI_ACTIVITY_DEPTH}"
+# Only this startup barrier stubs the broker. The rest exercise the
+# automatically selected transport, including cancellation during discovery.
+ZCODER_PROCESS_BACKEND=legacy mcp_connect_all
+mapfile[$fixture_base.start_cancelled]="$?:${MCP_CONNECT_CANCELLED}:$(( ${#MCP_BROKER_PID} + ${#MCP_STREAM_ID} )):${fixture_second}:${UI_ACTIVITY_DEPTH}"
 mapfile[$fixture_base.phase]=discover_cancel
 agent_user_turn 'A prompt that must not reach Ollama after cancellation.'
-mapfile[$fixture_base.turn_cancelled]="$?:${AGENT_CANCELLED}:${#MCP_BROKER_PID}:${fixture_second}:${MCP_STATUS[fixture]}"
+mapfile[$fixture_base.turn_cancelled]="$?:${AGENT_CANCELLED}:$(( ${#MCP_BROKER_PID} + ${#MCP_STREAM_ID} )):${fixture_second}:${MCP_STATUS[fixture]}"
 mapfile[$fixture_base.discover_methods]="${mapfile[$fixture_base.methods]}"
 MCP_NAMES=(fixture)
 mapfile[$fixture_base.phase]=pages_cancel
@@ -60,7 +62,7 @@ mapfile[$fixture_base.success]="${MCP_STATUS[fixture]}:${#MCP_TOOL_NAMES}:${MCP_
 mcp_broker_stop fixture; MCP_STATUS[fixture]=configured
 mapfile[$fixture_base.phase]=legacy_cancel
 mcp_connect fixture
-mapfile[$fixture_base.legacy_cancelled]="$?:${MCP_CONNECT_CANCELLED}:${#MCP_BROKER_PID}"
+mapfile[$fixture_base.legacy_cancelled]="$?:${MCP_CONNECT_CANCELLED}:$(( ${#MCP_BROKER_PID} + ${#MCP_STREAM_ID} ))"
 mapfile[$fixture_base.phase]=legacy_success
 mcp_connect fixture || exit 3
 mapfile[$fixture_base.legacy_success]="${MCP_STATUS[fixture]}:${#MCP_TOOL_NAMES}:${MCP_PROTOCOL[fixture]}"
@@ -69,7 +71,7 @@ MCP_STARTUP_TIMEOUT=1
 mapfile[$fixture_base.phase]=discover_timeout
 : >| "$fixture_base.methods"
 mcp_connect fixture
-mapfile[$fixture_base.timeout]="$?:${MCP_CONNECT_CANCELLED}:${#MCP_BROKER_PID}:${mapfile[$fixture_base.methods]}"
+mapfile[$fixture_base.timeout]="$?:${MCP_CONNECT_CANCELLED}:$(( ${#MCP_BROKER_PID} + ${#MCP_STREAM_ID} )):${mapfile[$fixture_base.methods]}"
 mapfile[$fixture_base.phase]=success
 mcp_connect fixture || exit 4
 mapfile[$fixture_base.phase]=discover_overlay

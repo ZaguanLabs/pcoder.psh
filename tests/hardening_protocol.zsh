@@ -186,7 +186,7 @@ hardening_mcp_native_scan_test() {
 }
 
 hardening_mcp_timeout_test() {
-  local name=protocol-stall ZCODER_WORKSPACE="$TEST_TMP"
+  local ZCODER_PROCESS_BACKEND=legacy name=protocol-stall ZCODER_WORKSPACE="$TEST_TMP"
   local MCP_RUNTIME_ROOT="$TEST_TMP/protocol-mcp" MCP_ERROR='' MCP_RESPONSE=''
   local -i MCP_RUNTIME_OWNED=0 MCP_INTERACTIVE_TOOL=0 MCP_INTERACTIVE_CONNECT=0
   local -A MCP_TYPE=([$name]=stdio) MCP_COMMAND=([$name]=zsh)

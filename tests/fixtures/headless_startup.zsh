@@ -3,7 +3,8 @@
 # Exercise real CLI loading in a fresh shell, replacing only the blocking
 # transport entry points and model/approval responses. No listener or Ollama.
 headless_probe() {
-  local name="" session_id=""
+  local name="" session_id="" worker_pid=""
+  local -i probe_pshd=0
   for name in curses ui input terminal process overlays commands stream delegate relay; do
     (( ! ${+ZCODER_LOADED_LIBS[$name]} )) || return 10
   done
@@ -33,6 +34,10 @@ headless_probe() {
   local probe_rule='FRESH_API_RULE' probe_command='fresh-api-command'
   mapfile[$ZCODER_HOME/AGENTS.md]="$probe_rule"
   mapfile[$ZCODER_HOME/mcp.json]='{"mcpServers":{"probe":{"command":"'"$probe_command"'"}}}'
+  if (( $+commands[rg] )) && tool_pshd_available; then
+    mapfile[$ZCODER_WORKSPACE/pshd-headless-probe.txt]='leased runtime needle'
+    probe_pshd=1
+  fi
   typeset -gi PROBE_APPROVAL_CALLS=0
   remote_server_request_approval() {
     (( PROBE_APPROVAL_CALLS++ ))
@@ -41,6 +46,11 @@ headless_probe() {
   agent_user_turn() {
     [[ "$INSTRUCTIONS_TEXT" == *"$probe_rule"* ]] || return 32
     [[ "${MCP_COMMAND[probe]:-}" == "$probe_command" ]] || return 33
+    if (( probe_pshd )); then
+      (( TOOL_PSHD_OWNER == sysparams[pid] )) || return 38
+      tool_search 'leased runtime needle' pshd-headless-probe.txt || return 39
+      [[ "$TOOL_RESULT" == *'leased runtime needle'* ]] || return 40
+    fi
     tool_approve_command 'print denied' && return 20
     tool_approve_command 'print approved' || return 21
     (( PROBE_APPROVAL_CALLS == 2 )) || return 22
@@ -48,8 +58,9 @@ headless_probe() {
     agent_add_message assistant "headless reply"
     agent_emit assistant "headless reply" "saved reasoning"
   }
-  # Worker traps and state are isolated exactly as in the server's fork.
-  (_remote_server_turn_worker "headless prompt" "$session_id") || return 23
+  _remote_server_spawn_turn 'headless prompt' "$session_id" '' 0 0 ''
+  worker_pid=$REPLY
+  wait "$worker_pid" || return 23
   STATE_ENABLED=0
   state_load_session "$session_id" || return 24
   [[ "${(j:,:)UI_ROLES}" == user,assistant ]] || return 25
@@ -64,14 +75,18 @@ headless_probe() {
   mapfile[$ZCODER_HOME/AGENTS.md]="$probe_rule"
   mapfile[$ZCODER_HOME/mcp.json]='{"mcpServers":{"probe":{"command":"'"$probe_command"'"}}}'
   PROBE_APPROVAL_CALLS=0
-  (_remote_server_turn_worker "second prompt" "$session_id") || return 34
+  _remote_server_spawn_turn 'second prompt' "$session_id" '' 0 0 ''
+  worker_pid=$REPLY
+  wait "$worker_pid" || return 34
   # Removing files must also clear the listener's inherited configuration.
   zf_rm -f "$ZCODER_HOME/AGENTS.md" "$ZCODER_HOME/mcp.json"
   agent_user_turn() {
     [[ "$INSTRUCTIONS_TEXT" != *FRESH_API_RULE* && "$INSTRUCTIONS_TEXT" != *UPDATED_API_RULE* ]] || return 35
     (( ! ${+MCP_COMMAND[probe]} )) || return 36
   }
-  (_remote_server_turn_worker "third prompt" "$session_id") || return 37
+  _remote_server_spawn_turn 'third prompt' "$session_id" '' 0 0 ''
+  worker_pid=$REPLY
+  wait "$worker_pid" || return 37
   return 0
 }
 
