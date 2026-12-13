@@ -5,6 +5,7 @@ all: compile
 setup native json: check
 
 check:
+	psh -fc 'source ./lib/psh.zsh && zcoder_require_psh'
 	psh -fc 'for f in pcoder.psh chat.sh lib/*.zsh scripts/*.zsh tests/*.zsh tests/fixtures/*.zsh; do psh -n "$$f" || exit $$?; done'
 
 test: check

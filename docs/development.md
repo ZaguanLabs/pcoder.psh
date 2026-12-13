@@ -1,6 +1,6 @@
 # Development
 
-zcoder targets psh 1.0.0-rc2 and newer. Keep application logic psh-first and preserve
+pcoder requires psh 1.0.0-rc10 or newer. Keep application logic psh-first and preserve
 the separation between Ollama, tool dispatch, persistence, remote transport,
 and curses.
 
@@ -12,9 +12,9 @@ Run the complete required suite before handing off changes:
 make test
 ```
 
-`make test` first parses the entry points, libraries, tests, and fixtures with `psh -n`,
-then runs the complete shell-level suite, including terminal and integration
-fixtures. For a shorter development loop, use:
+`make test` checks the psh version, parses the entry points, libraries, tests,
+and fixtures with `psh -n`, then runs the complete shell-level suite, including
+terminal and integration fixtures. For a shorter development loop, use:
 
 ```sh
 make test-fast

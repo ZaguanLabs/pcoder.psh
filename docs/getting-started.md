@@ -1,6 +1,6 @@
 # Getting started
 
-zcoder.zsh is a psh-first coding agent for Ollama. It operates inside a selected
+pcoder.psh is a psh-first coding agent for Ollama. It operates inside a selected
 workspace and can inspect files, make changes, apply patches, and request shell
 commands as it works toward an outcome.
 
@@ -8,7 +8,7 @@ commands as it works toward an outcome.
 
 For normal interactive use:
 
-- psh 1.0.0-rc2 or newer, including its bundled zjson, zdraw and zmdown components
+- [psh 1.0.0-rc10 or newer](https://github.com/ZaguanLabs/psh), including its bundled zjson, zdraw and zmdown components
 - a running Ollama server and a model with tool-calling support
 - `ripgrep` (`rg`) for file listing and search
 - `git` or `patch` for applying patches; install both for the broadest format support
@@ -38,14 +38,16 @@ not the workstation.
 
 ## Install and run
 
-Start Ollama, pull a suitable model, clone the project, and select a workspace:
+Check `psh --version` on each machine that runs pcoder, including headless
+servers. Upgrade psh first if it predates 1.0.0-rc10. Then start Ollama,
+pull a suitable model, clone the project, and select a workspace.
 
 ```sh
 ollama pull qwen3-coder
-git clone https://github.com/ZaguanLabs/zcoder.zsh.git
-cd zcoder.zsh
+git clone https://github.com/ZaguanLabs/pcoder.psh.git
+cd pcoder.psh
 make
-./zcoder.zsh --model qwen3-coder --workspace /path/to/project
+./pcoder.psh --model qwen3-coder --workspace /path/to/project
 ```
 
 The model name is passed to Ollama as written. Your model must support
@@ -69,7 +71,7 @@ the selected input presentation mode; older modules use legacy input.
 Use `--prompt` when you want a single non-interactive request:
 
 ```sh
-./zcoder.zsh --model qwen3-coder --workspace . \
+./pcoder.psh --model qwen3-coder --workspace . \
   --prompt "Inspect this project and explain how it is organized"
 ```
 
@@ -94,7 +96,7 @@ One-shot mode still asks on `/dev/tty` before running shell commands. Pass
     --debug-log PATH   Write diagnostics to a selected path
 ```
 
-Run `./zcoder.zsh --help` for the complete current list, including remote-agent
+Run `./pcoder.psh --help` for the complete current list, including remote-agent
 options.
 
 ## Choose a profile
@@ -103,7 +105,7 @@ The default `coding` profile is designed for project work inside a bounded
 workspace. The `sysadmin` profile is intended for careful host maintenance:
 
 ```sh
-./zcoder.zsh --profile sysadmin --model qwen3-coder \
+./pcoder.psh --profile sysadmin --model qwen3-coder \
   --workspace /path/to/maintenance-workspace
 ```
 

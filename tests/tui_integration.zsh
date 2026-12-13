@@ -141,6 +141,7 @@ assert_eq '1001:501' "${mapfile[$integration_base.long.resize]:-}" "narrowing a 
 integration_check_root="$TEST_TMP/syntax-check"
 zf_mkdir -p "$integration_check_root/lib" "$integration_check_root/scripts" "$integration_check_root/tests/fixtures"
 zcoder_write_text_file "$integration_check_root/Makefile" "${mapfile[$PROJECT_DIR/Makefile]}"
+zcoder_write_text_file "$integration_check_root/lib/psh.zsh" "${mapfile[$PROJECT_DIR/lib/psh.zsh]}"
 for integration_check_file in pcoder.psh chat.sh lib/valid.zsh scripts/valid.zsh tests/valid.zsh; do
   zcoder_write_text_file "$integration_check_root/$integration_check_file" ':'
 done

@@ -1,10 +1,10 @@
-# zcoder.zsh documentation
+# pcoder.psh documentation
 
 This directory contains the detailed guides and reference material for
-zcoder.zsh. If you are new to the project, begin with
+pcoder.psh. If you are new to the project, begin with
 [Getting started](getting-started.md).
 
-## Use zcoder
+## Use pcoder
 
 | Guide | What it covers |
 | --- | --- |
@@ -37,6 +37,8 @@ zcoder.zsh. If you are new to the project, begin with
 
 ## Releases
 
+- [v0.26.0 — A shared terminal frame and faster clipboard copies](releases/v0.26.0.md)
+- [v0.25.0 — Faster edits in long conversations](releases/v0.25.0.md)
 - [v0.23.1 — zdraw dependency update](releases/v0.23.1.md)
 - [v0.23.0 — Trust what you approve](releases/v0.23.0.md)
 - [v0.22.0 — Background commands, visible tools](releases/v0.22.0.md)

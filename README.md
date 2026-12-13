@@ -37,13 +37,13 @@ External tools are used where they are the actual capability: `rg` for search,
 - **Coordinates local work.** Running instances on the same machine can discover each other and hand off tasks through a private Unix socket relay.
 - **Available across your network.** Run the agent beside a remote workspace and control it from your local TUI.
 - **Available to ACP clients.** Run pcoder as an External Agent locally or bridge ACP to a remote zcoder server.
-- **No application framework.** Just psh 1.0.0-rc2 or newer, its bundled modules, and a handful of purpose-specific tools.
+- **No application framework.** Just psh 1.0.0-rc10 or newer, its bundled modules, and a handful of purpose-specific tools.
 
 ## Try it
 
-Install [psh 1.0.0-rc2 or newer](https://github.com/ZaguanLabs/psh) with its
-bundled components before running pcoder; see the psh repository for its
-installation instructions. You also need a running Ollama server, a
+Install [psh 1.0.0-rc10 or newer](https://github.com/ZaguanLabs/psh) with its
+bundled components. Check `psh --version` before upgrading pcoder on each
+workstation or server. You also need a running Ollama server, a
 tool-capable model, and `ripgrep`. Install `git` or `patch` if you want the
 agent to apply changes.
 
@@ -64,14 +64,11 @@ Find the cause of the failing tests, make the smallest safe fix, and verify it.
 `make` checks and compiles the application libraries using psh. The required
 zjson, zdraw, and zmdown components are included with psh.
 
-On psh builds with the streaming `pshd` runtime, pcoder starts one supervisor
-on demand. Search streams `rg` output directly into the agent, and patch
-commands use supervised jobs. Each stdio MCP server runs on a persistent
-stream. Interactive Ollama chat uses pshd's HTTP line mode when libcurl is
-available. Known affected rc8 and rc9 packages use raw chunks to avoid
-[losing oversized records](docs/psh-pshd-http-line-loss.md).
-Headless server and local ACP turns share the supervisor through
-scoped leases. Older psh builds fall back automatically.
+pcoder starts one `pshd` supervisor on demand. Search streams `rg` output
+directly into the agent, and patch commands use supervised jobs. Each stdio
+MCP server runs on a persistent stream. Interactive Ollama chat uses pshd's
+HTTP line mode when libcurl is available. Headless server and local ACP
+turns share the supervisor through scoped leases.
 Set `ZCODER_PROCESS_BACKEND=legacy` to select the original process, MCP and
 streaming HTTP backends.
 

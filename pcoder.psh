@@ -4,6 +4,7 @@
 0="${ZERO:-${${0:#$ZSH_ARGZERO}:-${(%):-%N}}}"
 0="${${(M)0:#/*}:-$PWD/$0}"
 source "${0:A:h}/lib/psh.zsh" || exit 1
+zcoder_require_psh || exit 1
 
 setopt EXTENDED_GLOB NO_NOMATCH NO_MONITOR NO_NOTIFY NO_CHECK_JOBS NO_HUP 2>/dev/null
 zmodload zsh/datetime zsh/files zsh/mapfile zsh/net/tcp zsh/system zsh/zselect || {
@@ -12,7 +13,7 @@ zmodload zsh/datetime zsh/files zsh/mapfile zsh/net/tcp zsh/system zsh/zselect |
 }
 
 typeset -gr ZCODER_NAME="pcoder.psh"
-typeset -gr ZCODER_VERSION="0.25.3"
+typeset -gr ZCODER_VERSION="0.26.0"
 
 typeset -gr ZCODER_DIR="${0:A:h}"
 

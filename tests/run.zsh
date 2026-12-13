@@ -126,6 +126,16 @@ ZCODER_MAX_TOOL_OUTPUT=32768
 
 # The final plan is derived from the assertions actually executed.
 
+# rc10 follows rc9 numerically. A final release supersedes its candidates.
+for psh_release in 0.9.9 1.0.0-rc2 1.0.0-rc9 1.0.0-rc unknown ''; do
+  zcoder_psh_supported "$psh_release"
+  assert_failure "reject unsupported psh release '$psh_release'" $?
+done
+for psh_release in 1.0.0-rc10 1.0.0-rc11 1.0.0 1.0.1-rc1 1.1.0 2.0.0; do
+  zcoder_psh_supported "$psh_release"
+  assert_success "accept psh release $psh_release" $?
+done
+
 # Reject bad resume requests before starting a UI, server, or model request.
 for resume_case in missing malformed acp server; do
   resume_args=(--resume)

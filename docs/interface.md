@@ -418,8 +418,7 @@ the final stream record before entering the usual validation and approval path.
 
 With pshd and libcurl, the interactive client reads Ollama responses one line
 at a time. It rejoins oversized records across events before decoding JSON.
-Packaged rc8 builds and rc9 build `02ff640d29a2` use raw HTTP chunks instead.
-Both paths check the delivered byte count and the final Ollama record before
+The client checks the delivered byte count and the final Ollama record before
 accepting the response. Large uploads use a temporary file in private runtime storage.
 If the shell lacks the native transport or a proxy could change the direct
 route, pcoder uses its existing TCP worker.
