@@ -22,7 +22,7 @@
   MOCK_ZCURSES_CALLS=()
   _ui_paint_sidebar 1
   assert_contains "${(F)MOCK_ZCURSES_CALLS}" '[1] Sessions' 'sidebar title exposes its number'
-  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'attr side_win -dim reverse bold' 'focused sidebar title has a non-color focus cue'
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'attr side_win reverse bold' 'focused sidebar title has a non-color focus cue'
   ui_activity_input 2 ''
   assert_eq input:12 "$UI_FOCUS:$INPUT_BUF" 'bare 2 returns from Sessions without inserting text'
   MOCK_ZCURSES_CALLS=()
@@ -34,8 +34,12 @@
   for ch in $'\e' 1; do ui_activity_input "$ch" ''; done
   assert_eq input "$UI_FOCUS" 'Alt+1 cannot switch sessions during activity'
   UI_ACTIVITY_DEPTH=0; SCREEN_W=80
+  local -i pick_count=0
+  ui_choose_session() { (( ++pick_count )); }
   ui_focus_panel 1
-  assert_eq input "$UI_FOCUS" 'a narrow terminal cannot focus an invisible sidebar'
+  unfunction ui_choose_session
+  assert_eq 1 "$pick_count" 'a narrow terminal offers the picker'
+  assert_eq input "$UI_FOCUS" 'closing the picker keeps focus on the prompt'
   SCREEN_W=120; UI_MODAL_ACTIVE=1
   ui_focus_panel 1
   assert_eq input "$UI_FOCUS" 'panel shortcuts cannot steal dialog focus'
@@ -137,11 +141,21 @@ test_integration focus || return 0
     focus_wait 'input:25:1:12'
     assert_success "$backend: Alt+2 returns directly to the prompt" $?
     tty_path=${mapfile[$base.tty]}
-    command stty cols 70 < "$tty_path"
+    command stty cols 98 < "$tty_path"
     focus_wait 'input:0:1:12'
-    zpty -w -n focus-ui $'\e1x'
-    focus_wait 'input:0:2:1x2'
-    assert_success "$backend: unavailable Sessions focus leaves the narrow prompt usable" $?
+    assert_success "$backend: 98 columns hides Sessions without changing the draft" $?
+    zpty -w -n focus-ui $'\e1\eOB\r'
+    focus_wait 'input:0:1:12' 3
+    assert_success "$backend: narrow picker opens the selected session and keeps the draft and caret" $?
+    zpty -w -n focus-ui $'\e1kqx'
+    focus_wait 'input:0:2:1x2' 3
+    assert_success "$backend: cancelling narrow session browsing keeps the session and prompt" $?
+    command stty cols 99 < "$tty_path"
+    focus_wait 'input:25:2:1x2' 3
+    assert_success "$backend: 99 columns restores Sessions with the same draft and selection" $?
+    command stty cols 140 rows 39 < "$tty_path"
+    focus_wait 'input:35:2:1x2' 3
+    assert_success "$backend: a 140 by 39 terminal widens Sessions and preserves the draft and caret" $?
     zpty -w -n focus-ui $'\x11'
     zselect -t 10
     zpty -d focus-ui

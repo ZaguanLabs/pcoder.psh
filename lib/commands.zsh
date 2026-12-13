@@ -21,6 +21,7 @@ commands_init() {
   _commands_add "Drop a queued message" '/queue drop ' draft all 'pending input discard'
   _commands_add "Inspect background tasks" /tasks run local 'jobs running completed'
   _commands_add "Cancel a background task" '/tasks cancel ' draft local 'jobs stop kill'
+  _commands_add "Inspect tools" /tools run all 'available commands policy'
   _commands_add "Inspect terminal" /terminal run all 'diagnostics capabilities synchronized output paste'
   _commands_add "Switch Ollama model" /model run local 'picker local'
   _commands_add "Change Ollama host" '/host ' draft local 'server connection'
@@ -75,7 +76,9 @@ ui_slash_update() {
   [[ $UI_FOCUS == input && -n $query && $query != "$UI_SLASH_DISMISSED" ]] || return 0
   (( INPUT_POS == ${#INPUT_BUF} && UI_ACTIVITY_DEPTH == 0 )) || return 0
   local cache_key="$INPUT_BUF:${REMOTE_MODE:-local}:${ZCODER_PROFILE:-coding}:${REMOTE_GOALS_SUPPORTED:-0}:${REMOTE_HARNESS_DISCOVERY_SUPPORTED:-0}:${DELEGATE_AVAILABLE[claude]:-0}:${DELEGATE_AVAILABLE[codex]:-0}:${DELEGATE_AVAILABLE[agy]:-0}:${DELEGATE_AVAILABLE[opencode]:-0}"
-  local -i i available=$(( SCREEN_H - TOP_H - FOOT_H - 6 ))
+  # Keep three transcript rows in a short framed terminal, five elsewhere.
+  local -i context_rows=$(( TOP_H == 2 ? 3 : 5 ))
+  local -i i available=$(( SCREEN_H - 2*TOP_H - FOOT_H - 2 - context_rows ))
   if [[ "$cache_key" != "$UI_SLASH_CACHE_KEY" ]]; then
     commands_init
     UI_SLASH_TEXTS=(); UI_SLASH_LABELS=(); UI_SLASH_SELECTED=1
@@ -133,9 +136,10 @@ ui_slash_draw() {
   emulate -L zsh
   (( UI_SLASH_ROWS > 0 )) || return 0
   local -i capacity=$(( UI_SLASH_ROWS - 1 )) first=1 row i
+  local -i first_row=$(( INPUT_VISIBLE_ROWS + 1 + (TOP_H > 1) ))
   local text=''
   (( UI_SLASH_SELECTED > capacity )) && first=$(( UI_SLASH_SELECTED - capacity + 1 ))
-  zcoder_curses move input_win $(( INPUT_VISIBLE_ROWS + 1 )) 2
+  zcoder_curses move input_win "$first_row" 2
   ui_attr input_win dim cyan/black
   zcoder_clip "↑/↓ Select · Tab/Enter Complete · Esc Close · $UI_SLASH_SELECTED/${#UI_SLASH_TEXTS}" $(( SCREEN_W - 4 ))
   zcoder_curses string input_win "$REPLY"
@@ -148,7 +152,7 @@ ui_slash_draw() {
     else
       ui_attr input_win -dim -bold white/black
     fi
-    zcoder_curses move input_win $(( INPUT_VISIBLE_ROWS + 2 + row )) 2
+    zcoder_curses move input_win $(( first_row + 1 + row )) 2
     zcoder_clip "$text" $(( SCREEN_W - 4 )); zcoder_curses string input_win "$REPLY"
   done
 }
@@ -259,6 +263,42 @@ ui_command_palette() {
   fi
 }
 
+# The local schema is the source of truth for built-ins, skills and MCP.
+# Decode its function names on demand, with private parser output arrays.
+_ui_tool_names() {
+  local -a JSON_TOOL_NAMES=() JSON_TOOL_ARGS=()
+  local JSON_RESPONSE_TOOL_CALLS=''
+  local -i JSON_REQUIRE_COMPLETE_TOOLS=0
+  tools_schema_json && zjson_begin "$REPLY" && _json_parse_tool_calls || return 1
+  names=("${JSON_TOOL_NAMES[@]}")
+}
+
+ui_show_tools() {
+  emulate -L zsh
+  local -a names=() blocks=()
+  local name
+  local -i i=0
+  ui_shell_policy
+  blocks=(policy paragraph "Shell · $REPLY" profile paragraph "Profile · ${ZCODER_PROFILE:-coding}")
+  if [[ ${REMOTE_MODE:-local} == client ]]; then
+    # The server reports policy at connection time, not its tool catalog.
+    names=("${(@u)UI_TOOL_NAMES:#}")
+    blocks+=(server paragraph 'The server reported this shell policy at connection time. Session grants can change it.' seen heading 'Used in this session')
+  elif zjson_with_context _ui_tool_names; then
+    blocks+=(tools heading "Available tools (${#names})")
+  else
+    ui_status_notice error 'Could not read the tool catalog.'
+    ui_draw_header
+    return 0
+  fi
+  for name in "${names[@]}"; do blocks+=("tool-$((++i))" bullet "$name"); done
+  (( i )) || blocks+=(empty paragraph 'No tools to show.')
+  ui_document_view 'Tools' "${blocks[@]}" || {
+    ui_status_notice warning 'Resize the terminal to view tools.'
+    ui_draw_header
+  }
+}
+
 ui_context_lines() {
   emulate -L zsh
   local -i capacity=${AGENT_CONTEXT_WINDOW:-0} estimate=${AGENT_ESTIMATED_TOKENS:-0} i cells limit
@@ -333,7 +373,7 @@ ui_show_help() {
 
     navigation heading 'Navigation and copying'
     sidebar bullet 'Ctrl+B: Hide or show the sidebar.'
-    panels bullet 'Alt+1: Focus [1] Sessions. Alt+2: Focus [2] Prompt. Bare 1/2 also work outside the prompt.'
+    panels bullet 'Alt+1: Browse [1] Sessions. Alt+2: Focus [2] Prompt. Bare 1/2 also work outside the prompt.'
     saved_jobs bullet 'Up/Down in the sidebar: Resume another saved job.'
     mouse_copy bullet 'Left-drag in chat: Select visible text with native zdraw. Ctrl+Y copies the selection; Escape clears it before stopping a running task.'
     copy bullet 'Ctrl+Y without a selection, or /copy: Open a stable plain-text transcript view for terminal copying.'
@@ -379,7 +419,8 @@ ui_show_help() {
     terminal bullet '/terminal: Show terminal capabilities.'
 
     sessions subheading 'Sessions and context'
-    session_list bullet '/sessions: Focus saved jobs.'
+    session_list bullet '/sessions: Focus saved jobs or open the picker in a narrow terminal.'
+    tool_list bullet '/tools: Inspect shell policy and available tools, or tools seen in this remote session.'
     new_session bullet '/new or Ctrl+N: Start a new saved session.'
     compact bullet '/compact: Create a context checkpoint.'
     context bullet '/context: Open the context usage inspector.'

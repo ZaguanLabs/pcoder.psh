@@ -18,8 +18,8 @@ preserving bold and reverse emphasis. Explicit `ZCODER_COLOR=basic` overrides it
 
 Remote zcoder connections (`--connect`) use a slightly warmer dark surface and
 muted lavender accents. Basic mode uses magenta accents, while success, warning
-and error keep their usual colors. The header border and its `REMOTE` label use
-soft green. The label identifies the connection in every color mode, including
+and error keep their usual colors. The header starts with a soft green
+`REMOTE` label. It identifies the connection in every color mode, including
 monochrome, even when the model and server names are clipped. The palette is
 selected automatically.
 
@@ -70,17 +70,32 @@ builds and stock curses move across whitespace-delimited runs.
 
 The interface includes:
 
-- a header with the model, Ollama host or remote server, workspace, and status
-- a sidebar with resumable jobs and the active project/tool policy
+- a one-line header with the workspace, shell policy and status
+- a sidebar for saved sessions, with the current profile and project guide count
 - a selectable transcript with foldable messages, tool results, and reasoning
 - syntax-highlighted file previews and semantic patch colors
 - a multiline editor with a cursor-following viewport and prompt history
 - a searchable command palette and context inspector
 - an exact-command approval dialog
 
-The header shows `model@server | zcoder.zsh^main`, with the workspace and branch
-after the server, a red caret, and a yellow branch name. Without a named branch, it shows only
-the workspace name. Project names are not repeated in the sidebar.
+The header shows the workspace and named branch together, for example
+`pcoder.psh / main`. When space permits, the local app name and version sit
+above Sessions. A remote connection puts the server name first. The model and
+endpoint follow the workspace. A long notice can temporarily hide the endpoint.
+The shell policy stays visible when the sidebar is hidden.
+
+The header, Sessions, Agent Transcript and Prompt share one frame. Panel
+titles sit inside the borders. Shortcuts for the current activity appear
+below the prompt on their own line. At 13 to 16 rows, the frame surrounds
+only Sessions and the transcript. Smaller terminals omit the frame.
+Extra space below the session list shows the profile, guide count and
+shortcuts to `/tools` and `/context`.
+
+Use `/tools` to see the profile, shell policy and tools currently offered to
+the local model. On a remote connection, an asterisk marks the policy the
+server reported when you connected. Session grants can change that policy.
+The remote inspector lists tools seen in this session because the server
+doesn't publish its full catalog.
 
 At local interactive startup, the status badge reads `Warming Up` while
 zcoder loads the selected Ollama model and submits the stable system/tool
@@ -156,8 +171,8 @@ Legacy histories without generation markers use the directory scan. The index
 can be deleted safely: committed session generations remain the source of truth.
 
 Press Alt+1 to focus **[1] Sessions**, use Up or Down to choose a job, and press
-Alt+2 or Enter to return to **[2] Prompt**. The focused panel has a bright border
-and a bold title; the Prompt instructions use the normal panel background.
+Alt+2 or Enter to return to **[2] Prompt**. The focused panel highlights its
+title. The arrow in the session list marks the current job.
 Bare 1 and 2 also jump between these panels when focus
 is outside the prompt; inside it, digits remain ordinary text. Tab still cycles
 focus through the panels and transcript. Dialogs keep their own keyboard controls.
@@ -166,10 +181,14 @@ from the transcript to the draft. Ctrl+N starts a new job without deleting earli
 `/sessions` reveals and focuses the same list. Ctrl+B hides or shows the sidebar,
 giving the transcript its full width when hidden. This choice is saved locally
 and restored on your next launch, across projects and remote connections.
-Terminals narrower than 88 columns
-always hide the sidebar, and Tab skips it while hidden. Ctrl+H remains Backspace.
-Automatic hiding on a narrow terminal does not change your saved preference.
-Alt+1 reveals a manually hidden sidebar when the terminal is wide enough.
+The sidebar starts at 25 columns and grows to 36 on wider terminals.
+Long session titles end with an ellipsis. The transcript keeps at least
+72 columns of text plus two margins when the sidebar is visible.
+Below 99 columns, Alt+1 and `/sessions` open
+a picker. Choose a session with Up or Down, then Enter to open it or Escape to
+cancel. The draft and cursor position survive either choice. Tab skips the
+hidden sidebar. Ctrl+H remains Backspace. Automatic hiding preserves your
+saved preference. Alt+1 reveals a manually hidden sidebar when space allows.
 
 Remote sessions use the same sidebar controls but remain stored on the named
 server. See [Remote-agent server](remote.md).
@@ -275,11 +294,14 @@ Home/End selects the first/last entry. Enter or Space expands or collapses its
 body. Ctrl+R toggles the selected assistant's reasoning independently. For a
 reasoning-only entry, Enter also toggles its reasoning. Tab returns to the prompt.
 
-New tool calls occupy one entry that changes from pending to running and then
-completed or failed. Their details start collapsed; expand them to inspect the
-arguments and retained result, including read-file and MCP output. File writes
-and patches also retain their styled previews. Status text remains readable
-without relying on color. Incoming activity preserves a manually scrolled view.
+Each folded tool call fits on one row. The outcome appears first, followed by
+the tool and its target. A long path keeps the filename end visible. Expand
+the entry to inspect its timestamp, arguments and retained result, including
+read-file and MCP output. File writes and patches retain their styled previews.
+
+Below 21 rows, the transcript drops the blank lines between entries.
+Typing a multiline prompt keeps this spacing stable. When you scroll back,
+resizing keeps the same message in view where possible.
 
 Successful `apply_patch` and `replace_text` calls open their change preview
 automatically. The native zdraw gutter shows line numbers, red removals and green
@@ -511,7 +533,7 @@ Window resizing and changing the prompt's height rebuild the layout as needed.
 | Alt+Enter | Insert a newline; Shift+Enter also works with negotiated Kitty keyboard support or a distinct terminal key encoding |
 | Escape | Stop the active operation; continue with accepted input queued for that turn, if any |
 | Tab | Complete the selected slash command; otherwise move focus between prompt, sidebar, and transcript |
-| Alt+1 / Alt+2 | Focus [1] Sessions / [2] Prompt; Alt+1 also reveals a hidden sidebar when space allows |
+| Alt+1 / Alt+2 | Browse [1] Sessions or return to [2] Prompt |
 | 1 / 2 outside the prompt | Focus Sessions / Prompt |
 | Ctrl+B | Hide/show the sidebar and resize the transcript |
 | Ctrl+P | Open the command palette |
@@ -543,12 +565,13 @@ Window resizing and changing the prompt's height rebuild the layout as needed.
 | `/skill NAME` | Activate a Skill |
 | `/compact` | Create a context checkpoint |
 | `/terminal` | Inspect terminal capabilities and synchronized-output policy |
+| `/tools` | Inspect shell policy and local tools or tools seen in the remote session |
 | `/context` | Inspect context estimates, reported usage, and compaction threshold |
 | `/goal OBJECTIVE` | Run a persisted goal with independent completion verification |
 | `/goal --tokens N OBJECTIVE` | Run a goal with a cumulative model-token limit |
 | `/goal`, `/goal status` | Show the saved goal state, attempts, and usage |
 | `/goal pause`, `/goal resume`, `/goal clear` | Control the saved goal |
-| `/sessions` | Focus saved jobs |
+| `/sessions` | Browse saved jobs in the sidebar or narrow terminal picker |
 | `/list-agents` | List other live local zcoder instances |
 | `/agents` | Show this instance's relay state and queue depth |
 | `/agents pause`, `/agents resume` | Reject or resume new incoming handoffs |

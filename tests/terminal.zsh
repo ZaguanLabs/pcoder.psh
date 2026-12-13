@@ -36,6 +36,21 @@
   exec {TERMINAL_FD}>&-
 }
 
+# Compare the optional native encoder and the portable path against known
+# bytes. A leading dash must be data even when it names a builtin option.
+() {
+  local encoder raw expected REPLY
+  for encoder in _ui_selection_base64_shell _ui_selection_base64; do
+    for raw expected in '' '' '-v' 'LXY=' a 'YQ==' abc 'YWJj' $'-\0ø界\n' 'LQDDuOeVjAo='; do
+      REPLY=unset
+      "$encoder" "$raw"
+      assert_eq "$expected" "$REPLY" "$encoder preserves the bytes of ${(qqqq)raw}"
+    done
+    "$encoder" "${(pl:3071::x:)}ø界"
+    assert_eq "${(pl:4092::eHh4:)}eHjDuOeVjA==" "$REPLY" "$encoder keeps a UTF-8 sequence split across blocks"
+  done
+}
+
 terminal_test_feed() {
   local terminal_test_byte=''
   for terminal_test_byte in "${(@s::)1}"; do terminal_filter_input "$terminal_test_byte" '' ''; done

@@ -62,7 +62,7 @@ _ui_selection_view_key() {
 # separators with the retained logical gaps (including soft-wrap whitespace).
 _ui_selection_prepare() {
   emulate -L zsh
-  local -i height=$((SCREEN_H-TOP_H-INPUT_H-FOOT_H-2)) width=$((SCREEN_W-SIDE_W-2))
+  local -i height=$((SCREEN_H-TOP_H-INPUT_H-FOOT_H-1)) width=$((SCREEN_W-SIDE_W-2))
   local -i r idx col bytes=0 n
   local source='' text style REPLY
   local -a records
@@ -140,25 +140,43 @@ ui_selection_get() {
 }
 
 _ui_selection_base64() {
+  # Load the optional encoder only on an explicit OSC 52 copy. A selection
+  # may start with a dash, contain NULs or end in a newline.
+  if zmodload psh/util 2>/dev/null && (( $+builtins[psh_b64enc] )); then
+    builtin psh_b64enc -- "$1" && return 0
+  fi
+  _ui_selection_base64_shell "$1"
+}
+
+_ui_selection_base64_shell() {
   emulate -L zsh
-  local LC_ALL=C text=$1 alphabet=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/
-  local -i i a b c size=${#1}
-  local -a parts
-  for (( i=1; i<=size; i+=3 )); do
-    printf -v a '%d' "'$text[i]"
-    b=0 c=0
-    (( i+1<=size )) && printf -v b '%d' "'$text[i+1]"
-    (( i+2<=size )) && printf -v c '%d' "'$text[i+2]"
-    parts+=("$alphabet[$(( (a>>2)+1 ))]$alphabet[$(( ((a&3)<<4 | b>>4)+1 ))]")
-    if (( i+1<=size )); then parts+=("$alphabet[$(( ((b&15)<<2 | c>>6)+1 ))]"); else parts+=(=); fi
-    if (( i+2<=size )); then parts+=("$alphabet[$(( (c&63)+1 ))]"); else parts+=(=); fi
+  local LC_ALL=C alphabet=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/
+  local -i i a b c offset size block_size=3072
+  local -a bytes parts blocks
+  # Split a bounded block once instead of indexing the whole scalar for
+  # every byte. A multiple of three needs padding only at the very end.
+  for (( offset=1; offset<=${#1}; offset+=block_size )); do
+    bytes=("${(@s::)1[offset,offset+block_size-1]}")
+    size=${#bytes}
+    parts=()
+    for (( i=1; i<=size; i+=3 )); do
+      printf -v a '%d' "'$bytes[i]"
+      b=0 c=0
+      (( i+1<=size )) && printf -v b '%d' "'$bytes[i+1]"
+      (( i+2<=size )) && printf -v c '%d' "'$bytes[i+2]"
+      parts+=("$alphabet[$(( (a>>2)+1 ))]$alphabet[$(( ((a&3)<<4 | b>>4)+1 ))]")
+      if (( i+1<=size )); then parts+=("$alphabet[$(( ((b&15)<<2 | c>>6)+1 ))]"); else parts+=(=); fi
+      if (( i+2<=size )); then parts+=("$alphabet[$(( (c&63)+1 ))]"); else parts+=(=); fi
+    done
+    blocks+=("${(j::)parts}")
   done
-  REPLY=${(j::)parts}
+  REPLY=${(j::)blocks}
 }
 
 ui_selection_copy() {
   emulate -L zsh
-  local REPLY selected
+  # Keep the encoder's output scalar even if a caller used an integer REPLY.
+  local REPLY='' selected
   ui_selection_get || return 1
   selected=$REPLY
   if [[ ${ZCODER_CLIPBOARD:-osc52} == view ]]; then
@@ -184,7 +202,7 @@ ui_selection_event() {
   emulate -L zsh
   if (( ${UI_DOCUMENT_TAB:-3} > 3 && ! ${UI_MODAL_ACTIVE:-0} )); then
     if [[ ${terminal_event[type]} == mouse ]]; then
-      if (( terminal_event[x]>SIDE_W && terminal_event[x]<SCREEN_W-1 && terminal_event[y]>TOP_H && terminal_event[y]<SCREEN_H-INPUT_H-FOOT_H-1 )); then
+      if (( terminal_event[x]>SIDE_W && terminal_event[x]<SCREEN_W-1 && terminal_event[y]>TOP_H && terminal_event[y]<SCREEN_H-INPUT_H-FOOT_H )); then
         case " ${terminal_event[buttons]-} " in
           *' PRESSED4 '*) ui_document_input k '' ;;
           *' PRESSED5 '*) ui_document_input j '' ;;
@@ -203,7 +221,7 @@ ui_selection_event() {
     return 0
   fi
   if [[ $type == mouse && $buttons == *' PRESSED'[45]' '* ]] && (( ! ${zdraw_text_selection[active]:-0} && ! ${UI_MODAL_ACTIVE:-0} )); then
-    if (( terminal_event[x]>SIDE_W && terminal_event[x]<SCREEN_W-1 && terminal_event[y]>TOP_H && terminal_event[y]<SCREEN_H-INPUT_H-FOOT_H-1 )); then
+    if (( terminal_event[x]>SIDE_W && terminal_event[x]<SCREEN_W-1 && terminal_event[y]>TOP_H && terminal_event[y]<SCREEN_H-INPUT_H-FOOT_H )); then
       ui_selection_cancel
       UI_AUTO_SCROLL=0
       if [[ $buttons == *' PRESSED4 '* ]]; then (( UI_SCROLL=UI_SCROLL>3 ? UI_SCROLL-3 : 0 )); else (( UI_SCROLL+=3 )); fi

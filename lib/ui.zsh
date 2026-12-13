@@ -12,18 +12,21 @@ typeset -gi UI_ACTIVE=0 UI_ACTIVITY_DEPTH=0
 # 0: ordinary lifecycle; 1: retained zdraw session; 2: ended fallback session.
 typeset -gi UI_SUSPENDED=0
 typeset -gF UI_ACTIVITY_ESCAPE_AT=0.0
-typeset -gi SCREEN_H=24 SCREEN_W=80 TOP_H=3 SIDE_W=24 INPUT_H=3 FOOT_H=1
+typeset -gi SCREEN_H=24 SCREEN_W=80 TOP_H=1 SIDE_W=0 INPUT_H=2 FOOT_H=1
 typeset -gr INPUT_MAX_ROWS=4
+# A pinned session list leaves at least 72 text cells and two margins.
+typeset -gri UI_SIDEBAR_WIDTH=25
+typeset -gri UI_SIDEBAR_MIN_COLS=$((UI_SIDEBAR_WIDTH+72+2))
 typeset -gi UI_RESIZE_PENDING=0
 # Keep the user's preference separate from automatic hiding on narrow terminals.
-typeset -gi UI_SIDEBAR_HIDDEN=0
+typeset -gi UI_SIDEBAR_HIDDEN=0 UI_COMPACT=0
 typeset -gi UI_SLASH_ROWS=0 UI_SLASH_SELECTED=1
 # -1 probes older modules once, 0 uses stty, 1 uses native geometry.
 typeset -gi UI_NATIVE_GEOMETRY=-1
 typeset -gF UI_NEXT_RESIZE_CHECK=0.0
 typeset -grF UI_RESIZE_CHECK_INTERVAL=0.25
 typeset -g UI_STATUS="Ready"
-typeset -g UI_STATUS_KIND=success UI_STATUS_DISPLAY='' UI_STATUS_ATTR='bold green/black'
+typeset -g UI_STATUS_KIND=success UI_STATUS_DISPLAY='' UI_STATUS_META='' UI_STATUS_ATTR='bold green/black'
 typeset -g UI_NOTICE_TEXT='' UI_NOTICE_KIND=''
 typeset -gF UI_NOTICE_UNTIL=0.0
 typeset -gi UI_NOTICE_GENERATION=0
@@ -58,23 +61,24 @@ ui_invalidate() {
 _ui_window_key() {
   local -a fields=("$SCREEN_H" "$SCREEN_W" "$SIDE_W" "$INPUT_H" "$TOP_H" "$FOOT_H")
   case "$1" in
-    header) fields+=("$UI_STATUS_DISPLAY" "$UI_STATUS_ATTR" "$UI_GIT_DISPLAY" "$ZCODER_NAME" "$ZCODER_VERSION" "$ZCODER_MODEL" "$OLLAMA_HOST" "$ZCODER_WORKSPACE" "${REMOTE_MODE:-local}" "$REMOTE_SERVER_NAME" "$REMOTE_ENDPOINT") ;;
-    sidebar) fields+=("$UI_FOCUS" "$ZCODER_WORKSPACE" "$ZCODER_PROFILE" "$ZCODER_COMMAND_POLICY" "${TOOL_PATCH_RETRY_REQUIRED:-0}" "${#INSTRUCTION_SOURCES}" "$CURRENT_SESSION_ID"
-      "${(j: :)${(@q)SESSION_IDS}}" "${(j: :)${(@q)SESSION_TITLES}}" "${(j: :)${(@q)SKILL_DISCOVERABLE_NAMES}}" "${(j: :)${(@q)SKILL_ACTIVE_NAMES}}") ;;
+    header) fields+=("$UI_STATUS_DISPLAY" "$UI_STATUS_META" "$UI_STATUS_ATTR" "$UI_GIT_DISPLAY" "$ZCODER_NAME" "$ZCODER_VERSION" "$ZCODER_MODEL" "$OLLAMA_HOST" "$ZCODER_WORKSPACE" "${REMOTE_MODE:-local}" "$REMOTE_SERVER_NAME" "$REMOTE_ENDPOINT" "$ZCODER_PROFILE" "$ZCODER_COMMAND_POLICY" "${REMOTE_HANDSHAKE_PENDING:-0}" "${AGENT_TURN_ORIGIN:-user}") ;;
+    sidebar) fields+=("$UI_FOCUS" "$ZCODER_PROFILE" "${#INSTRUCTION_SOURCES}" "$CURRENT_SESSION_ID"
+      "${(j: :)${(@q)SESSION_IDS}}" "${(j: :)${(@q)SESSION_TITLES}}") ;;
     chat)
       fields+=("$UI_DOCUMENT_TAB" "$UI_DOCUMENT_GENERATION" "$UI_FOCUS")
       if (( UI_DOCUMENT_TAB > 3 )); then
         fields+=("${UI_DOCUMENT_SCROLLS[$UI_DOCUMENT_TAB]:-0}")
       else
+        (( ${#UI_ROLES} )) || fields+=("$ZCODER_PROFILE" "$ZCODER_COMMAND_POLICY")
         fields+=("$UI_TRANSCRIPT_GENERATION" "${#UI_ROLES}" "$UI_RENDER_CACHE_KEY" "$ZCODER_MODEL" "$UI_SELECTED_EVENT" "$UI_SCROLL" "$UI_AUTO_SCROLL")
       fi
       ;;
     input)
-      fields+=("$UI_FOCUS" "$INPUT_POS" "$INPUT_VIEW_TOP" "$(( UI_ACTIVITY_DEPTH > 0 ))" "$UI_SLASH_ROWS" "$UI_SLASH_SELECTED")
+      fields+=("$UI_FOCUS" "$(( ${#INPUT_QUEUE_TURN_ID} + ${#REMOTE_INPUT_TURN_ID} > 0 ))" "$INPUT_POS" "$INPUT_VIEW_TOP" "$(( UI_ACTIVITY_DEPTH > 0 ))" "$UI_SLASH_ROWS" "$UI_SLASH_SELECTED")
       (( UI_SLASH_ROWS )) && fields+=("${UI_SLASH_CACHE_KEY:-}")
       ;;
     footer)
-      fields+=("$UI_FOCUS" "$(( UI_ACTIVITY_DEPTH > 0 ))" "${zdraw_text_selection[selected]:-0}")
+      fields+=("$UI_FOCUS" "$UI_DOCUMENT_TAB" "$UI_SLASH_ROWS" "$(( ${#INPUT_QUEUE_TURN_ID} + ${#REMOTE_INPUT_TURN_ID} > 0 ))" "$(( UI_ACTIVITY_DEPTH > 0 ))" "${zdraw_text_selection[selected]:-0}")
       if (( $+functions[tasks_summary] )); then tasks_summary; fields+=("$REPLY"); fi
       ;;
   esac
@@ -167,9 +171,11 @@ ui_status_notice() {
 
 # Maximum status content cells. Geometry sets the space reserved for the badge.
 _ui_status_width() {
+  # Let the diagnostic grow gradually once the identity has enough room.
   local -i limit=$(( SCREEN_W / 2 - 4 ))
-  REPLY=12
-  (( SCREEN_W >= 100 )) && REPLY=28
+  REPLY=$(( SCREEN_W-80 ))
+  (( REPLY < 12 )) && REPLY=12
+  (( REPLY > 32 )) && REPLY=32
   (( REPLY > limit )) && REPLY=$limit
   (( REPLY < 1 )) && REPLY=1
   return 0
@@ -178,9 +184,8 @@ _ui_status_width() {
 ui_status_update() {
   emulate -L zsh
   ui_git_update
-  local text="$UI_STATUS" kind="$UI_STATUS_KIND" extra=''
-  local -i percent=0 status_limit=0
-  _ui_status_width; status_limit=$REPLY
+  local text="$UI_STATUS" kind="$UI_STATUS_KIND"
+  local -i percent=0
   if (( EPOCHREALTIME >= UI_NOTICE_UNTIL || UI_NOTICE_GENERATION != UI_TRANSCRIPT_GENERATION )); then
     UI_NOTICE_TEXT=''; UI_NOTICE_KIND=''
   fi
@@ -202,18 +207,16 @@ ui_status_update() {
     busy) UI_STATUS_ATTR='bold magenta/black' ;;
     *) UI_STATUS_ATTR='bold white/black' ;;
   esac
-  # Display only local accounting here; remote servers do not expose these
-  # counters. Add whole metadata fields only when there is room for them.
+  # Local estimates are secondary information. Keep the badge itself short.
+  UI_STATUS_META=''
   if [[ "$kind" != busy && "$kind" != error && "$kind" != warning && ${REMOTE_MODE:-local} != client ]] && (( SCREEN_W >= 100 )); then
     if (( ${AGENT_CONTEXT_WINDOW:-0} > 0 )); then
       percent=$(( 100.0 * ${AGENT_ESTIMATED_TOKENS:-0} / AGENT_CONTEXT_WINDOW ))
-      extra=" ~${percent}% ctx"
-      (( ${#text} + ${#extra} <= status_limit )) && text+="$extra"
+      UI_STATUS_META="~${percent}% ctx"
     fi
     case "${GOAL_STATUS:-none}" in
       active|verifying|paused|blocked|complete)
-        extra=" goal:${GOAL_STATUS}"
-        (( ${#text} + ${#extra} <= status_limit )) && text+="$extra" ;;
+        UI_STATUS_META+="${UI_STATUS_META:+ }goal:${GOAL_STATUS}" ;;
     esac
   fi
   UI_STATUS_DISPLAY="$text"
@@ -257,28 +260,46 @@ ui_input_width() {
 ui_calculate_input_height() {
   (( $+functions[ui_slash_update] )) && ui_slash_update
   local -i max_rows=$INPUT_MAX_ROWS
-  local -i available=$(( SCREEN_H - TOP_H - FOOT_H - 5 - UI_SLASH_ROWS ))
+  # Header and prompt each have one label and the same number of rules.
+  # Keep the transcript title and at least one content row visible.
+  local -i available=$(( SCREEN_H - 2*TOP_H - FOOT_H - 2 - UI_SLASH_ROWS ))
   (( available < 1 )) && available=1
   (( max_rows > available )) && max_rows=$available
   ui_input_width
   input_layout "$REPLY" "$max_rows"
-  INPUT_H=$(( INPUT_VISIBLE_ROWS + UI_SLASH_ROWS + 2 ))
+  INPUT_H=$(( INPUT_VISIBLE_ROWS + UI_SLASH_ROWS + TOP_H ))
 }
 
 ui_setup_windows() {
   ui_destroy_windows
   UI_PENDING_WINDOWS=()
   ui_invalidate
-  [[ "$UI_FOCUS" == chat ]] && UI_REVEAL_SELECTED=1
+  # A page scroll may have intentionally left the selected heading offscreen.
+  local -i selected=${UI_MESSAGE_STARTS[UI_SELECTED_EVENT]:-0}
+  if [[ $UI_FOCUS == chat ]] && (( selected > UI_SCROLL &&
+      selected <= UI_SCROLL + SCREEN_H - TOP_H - INPUT_H - FOOT_H - 1 )); then
+    UI_REVEAL_SELECTED=1
+  fi
   local -a pos=()
   zcoder_curses position stdscr pos 2>/dev/null
-  SCREEN_H=${pos[5]:-${LINES:-24}}
-  SCREEN_W=${pos[6]:-${COLUMNS:-80}}
-  (( UI_SIDEBAR_HIDDEN || SCREEN_W < 88 )) && SIDE_W=0 || SIDE_W=25
+  # A failed size query can leave both shell dimensions at zero. Retain the
+  # last usable geometry until the next successful resize.
+  local -i height=${pos[5]:-${LINES:-0}} width=${pos[6]:-${COLUMNS:-0}}
+  (( height > 0 && width > 0 )) && { SCREEN_H=$height; SCREEN_W=$width; }
+  # Add the inner rules when six transcript rows fit, then the outer
+  # edges when eight fit. Growing a draft never changes the frame or gaps.
+  TOP_H=$(( 1 + (SCREEN_H >= 13) + (SCREEN_H >= 17) ))
+  UI_COMPACT=$(( SCREEN_H - 2*TOP_H - FOOT_H - 2 < 12 ))
+  SIDE_W=0
+  if (( ! UI_SIDEBAR_HIDDEN && SCREEN_W >= UI_SIDEBAR_MIN_COLS )); then
+    SIDE_W=$UI_SIDEBAR_WIDTH
+    (( SCREEN_W > 120 )) && (( SIDE_W += (SCREEN_W-120)/2 ))
+    (( SIDE_W > 36 )) && SIDE_W=36
+  fi
   (( SIDE_W == 0 )) && [[ "$UI_FOCUS" == sidebar ]] && UI_FOCUS=input
   ui_calculate_input_height
   local -i main_h=$(( SCREEN_H - TOP_H - INPUT_H - FOOT_H ))
-  (( main_h < 3 )) && main_h=3
+  (( main_h < 2 )) && main_h=2
   local -i chat_w=$(( SCREEN_W - SIDE_W )) input_y=$(( TOP_H + main_h ))
   zcoder_curses addwin top_win $TOP_H $SCREEN_W 0 0 2>/dev/null
   (( SIDE_W > 0 )) && zcoder_curses addwin side_win $main_h $SIDE_W $TOP_H 0 2>/dev/null
@@ -310,9 +331,13 @@ ui_focus_panel() {
         ui_draw_header
         return 0
       fi
-      if (( SCREEN_W < 88 )); then
-        ui_status_notice warning 'Sessions needs at least 88 terminal columns.'
+      if [[ ${REMOTE_MODE:-local} == client ]] && (( ! ${REMOTE_SESSIONS_SUPPORTED:-0} )); then
+        ui_status_notice warning 'Server does not support saved sessions.'
         ui_draw_header
+        return 0
+      fi
+      if (( SCREEN_W < UI_SIDEBAR_MIN_COLS )); then
+        ui_choose_session
         return 0
       fi
       UI_FOCUS=sidebar
@@ -465,154 +490,195 @@ ui_poll_resize() {
   ui_refresh_all
 }
 
+# Only presentation uses these labels. Command execution and approvals remain
+# owned by the active profile and command policy.
+ui_shell_policy() {
+  if (( ${REMOTE_HANDSHAKE_PENDING:-0} )); then REPLY='…'; return 0; fi
+  case ${ZCODER_COMMAND_POLICY:-ask} in
+    deny) REPLY=deny ;;
+    *) if [[ ${ZCODER_PROFILE:-coding} == sysadmin ]]; then REPLY=per-command
+       elif [[ ${AGENT_TURN_ORIGIN:-user} == relay && -n ${TOOL_SESSION_GRANT_POLICY:-} ]]; then REPLY=ask
+       elif [[ ${ZCODER_COMMAND_POLICY:-ask} == allow ]]; then REPLY=allow
+       else REPLY=ask; fi ;;
+  esac
+}
+
 _ui_paint_header() {
   (( UI_ACTIVE )) || return 0
-  local -i defer_refresh="${1:-0}"
-  local badge='' identity='' workspace="${ZCODER_WORKSPACE:t}" host="$OLLAMA_HOST"
-  [[ "${REMOTE_MODE:-local}" == client ]] && host="${REMOTE_SERVER_NAME:-remote}@${REMOTE_ENDPOINT}"
-  _ui_status_width
-  local -i badge_limit=$REPLY
-  zcoder_clip "$UI_STATUS_DISPLAY" "$badge_limit"; badge="$REPLY"
-  if (( ${(m)#UI_STATUS_DISPLAY} > badge_limit )); then
-    zcoder_clip "$badge" $(( badge_limit - 1 )); badge="${REPLY}…"
-  fi
-  badge="[ ${badge} ]"
-  local -i badge_x=$(( SCREEN_W - ${(m)#badge} - 2 ))
-  # Keep the badge compact and right-aligned, but reserve its maximum width
-  # independently so longer statuses cannot shift or overwrite the identity.
-  local -i identity_limit=$(( SCREEN_W - badge_limit - 9 ))
-  local -i section=1
-  local -a identities=("⚡ ${ZCODER_NAME} v${ZCODER_VERSION} │ " "$ZCODER_MODEL" "@${host} | " "$workspace")
-  local -a identity_attrs=('bold cyan/black' 'bold yellow/black' 'dim white/black' 'bold cyan/black')
+  local -i defer_refresh=${1:-0} status_limit policy_x width remote=0
+  local -i row=$(( TOP_H == 3 ))
+  local -i inset=$(( 1 + row ))
+  local badge policy policy_attr='accent/surface' workspace="${ZCODER_WORKSPACE:t}" field style endpoint=$OLLAMA_HOST
+  local -a fields=() spans=()
+  [[ ${REMOTE_MODE:-local} == client ]] && remote=1
+  ui_shell_policy; policy="Shell $REPLY"
+  case $REPLY in
+    allow) policy_attr='bold warning/surface' ;;
+    deny) policy_attr='bold error/surface' ;;
+  esac
+  _ui_status_width; status_limit=$REPLY
+  # Keep the identity budget stable as the status changes, leaving room for
+  # the remote marker even when the server and model names are long.
+  (( SCREEN_W < 48 )) && [[ $policy == 'Shell per-command' ]] && policy='Shell ask'
+  (( SCREEN_W < 40 )) && policy="${policy#Shell }"
+  # A remote policy is a connection-time snapshot, including session grants.
+  (( remote && ! ${REMOTE_HANDSHAKE_PENDING:-0} )) && policy+='*'
+  (( status_limit > SCREEN_W - ${#policy} - 12 - 2*inset )) && status_limit=$(( SCREEN_W - ${#policy} - 12 - 2*inset ))
+  (( status_limit < 1 )) && status_limit=1
+  local -i identity_width=$(( SCREEN_W - status_limit - ${#policy} - 6 - 2*inset ))
+  width=$identity_width
+  local branch='' brand="⚡ $ZCODER_NAME v$ZCODER_VERSION"
   if [[ $UI_GIT_DISPLAY == 'Git: '?* && $UI_GIT_DISPLAY != 'Git: unavailable' &&
         $UI_GIT_DISPLAY != 'Git: detached '* ]]; then
-    identities+=('^' "${UI_GIT_DISPLAY#Git: }")
-    identity_attrs+=('bold red/black' 'bold yellow/black')
+    branch=" / ${UI_GIT_DISPLAY#Git: }"
+  fi
+  if (( remote )); then
+    fields+=('bold header/surface' 'REMOTE ' 'bold accent/surface' "${REMOTE_SERVER_NAME:-remote}  ")
+    endpoint=$REMOTE_ENDPOINT
+  else
+    # In a split layout align the masthead with the session column. The
+    # compact mark leaves room for long workspace names and model IDs.
+    local -i brand_width=$(( SIDE_W > 0 ? SIDE_W-inset : ${(m)#brand} ))
+    if (( ${(m)#brand} <= brand_width &&
+          brand_width+3+${(m)#workspace}+${(m)#branch}+15 <= width )); then
+      zcoder_pad "$brand" "$brand_width"
+      fields+=('bold accent/surface' "$REPLY   ")
+    else
+      fields+=('bold accent/surface' '⚡ ')
+    fi
+  fi
+  fields+=('bold accent/surface' "${workspace:-/}")
+  [[ -n $branch ]] && fields+=('muted/surface' "$branch")
+  fields+=('bold warning/surface' "   $ZCODER_MODEL")
+  for style field in "${fields[@]}"; do
+    (( width > 0 )) || break
+    zcoder_terminal_safe "$field"; field="${REPLY//$'\n'/ }"
+    if (( ${(m)#field} > width )); then
+      [[ $field == ' '* ]] && (( width < 7 )) && break
+      zcoder_clip "$field" $((width-1)); field="$REPLY…"
+    fi
+    spans+=("$style" "$field")
+    (( width -= ${(m)#field} ))
+  done
+  badge=$UI_STATUS_DISPLAY
+  if (( ${(m)#badge} > status_limit )); then
+    zcoder_clip "$badge" $((status_limit-1)); badge="$REPLY…"
+  fi
+  # Reserve eight cells for Ready and Working. A long diagnostic can
+  # reclaim the space normally used by accounting, never the project name.
+  local -i badge_width=${(m)#badge}
+  (( badge_width < 8 && status_limit >= 8 )) && badge_width=8
+  policy_x=$(( SCREEN_W - badge_width - ${#policy} - 4 - inset ))
+  local -i meta_x=$(( policy_x - ${#UI_STATUS_META} - 2 ))
+  local -i used=$((identity_width-width)) end=$((policy_x-inset-2))
+  if [[ -n $UI_STATUS_META ]] && (( meta_x >= used+inset+2 )); then
+    end=$((meta_x-inset-2))
+  fi
+  # The endpoint can use the space left by a short badge. Keep it whole.
+  if [[ -n $endpoint ]] && (( width > 0 && end-used >= ${(m)#endpoint}+2 )); then
+    zcoder_terminal_safe "$endpoint"; field="  ${REPLY//$'\n'/ }"
+    (( end-used >= ${(m)#field} )) && spans+=('muted/surface' "$field")
   fi
   zcoder_curses clear top_win
-  ui_attr top_win -dim -bold header/surface
-  ui_border top_win
-  if [[ ${REMOTE_MODE:-local} == client ]]; then
-    # Keep connection identity visible even when the model/host line is clipped.
-    zcoder_clip ' REMOTE ' $(( SCREEN_W - 4 ))
-    zcoder_curses move top_win 0 2
-    ui_attr top_win -dim -bold bold header/surface
-    zcoder_curses string top_win "$REPLY"
+  _ui_frame top_win "$SCREEN_W" "$TOP_H"
+  (( ${#spans} )) && ui_draw_row top_win "$row" "$inset" "$end" "${spans[@]}"
+  if [[ -n $UI_STATUS_META ]] && (( meta_x >= used+inset+2 )); then
+    ui_draw_row top_win "$row" "$meta_x" "${#UI_STATUS_META}" 'muted/surface' "$UI_STATUS_META"
   fi
-  zcoder_curses move top_win 1 2
-  for identity in "${identities[@]}"; do
-    (( identity_limit > 0 )) || break
-    zcoder_terminal_safe "$identity"; identity="${REPLY//$'\n'/ }"
-    if (( ${(m)#identity} > identity_limit )); then
-      zcoder_clip "$identity" $(( identity_limit - 1 )); identity="${REPLY}…"
-    fi
-    ui_attr top_win -bold -dim $=identity_attrs[section]
-    zcoder_curses string top_win "$identity"
-    (( identity_limit -= ${(m)#identity}, section++ ))
-  done
-  if (( badge_x >= 2 )); then
-    zcoder_curses move top_win 1 $badge_x
-    ui_attr top_win -bold -dim $=UI_STATUS_ATTR
-    zcoder_curses string top_win "$badge"
-  fi
+  (( policy_x >= inset )) && ui_draw_row top_win "$row" "$policy_x" "${#policy}" "$policy_attr" "$policy"
+  local -i badge_x=$((SCREEN_W-${(m)#badge}-2-inset))
+  (( badge_x >= inset )) && ui_draw_row top_win "$row" "$badge_x" "$((SCREEN_W-badge_x-inset))" "$UI_STATUS_ATTR" "● $badge"
   (( defer_refresh )) || terminal_refresh top_win
 }
 
-_ui_panel_frame() {
-  local window=$1 focus=$2 title=$3 width=$4 REPLY
-  if [[ $UI_FOCUS == "$focus" ]]; then
-    ui_attr "$window" -reverse -dim bold accent/surface
-  else
-    ui_attr "$window" -reverse -bold dim border/surface
-  fi
-  ui_border "$window"
-  zcoder_curses move "$window" 0 2
-  if [[ $UI_FOCUS == "$focus" ]]; then
-    if [[ $focus == input ]]; then
-      ui_attr "$window" -reverse -dim bold accent/surface
-    else
-      ui_attr "$window" -dim reverse bold accent/surface
+# One owner per edge. The header and editor own the horizontal rules and
+# the transcript owns the shared vertical with Sessions. Keep text off rules.
+_ui_frame() {
+  (( TOP_H > 1 )) || return 0
+  local window=$1 line joint
+  local -i width=$2 height=$3 row=0
+  ui_attr "$window" -reverse -bold -dim frame/surface
+  if [[ $window == chat_win ]]; then
+    if [[ $UI_BORDER_MODE == rounded ]] &&
+       zcoder_curses border "$window" '│' '│' ' ' ' ' '│' '│' '│' '│' 2>/dev/null; then
+      return 0
     fi
+    # Stock curses has fixed border characters. Clear the two horizontal edges.
+    zcoder_curses border "$window"
+    line="│${(pl:$((width-2)):: :)}│"
+    for row in 0 $((height-1)); do
+      zcoder_curses move "$window" "$row" 0
+      zcoder_curses string "$window" "$line"
+    done
   else
-    ui_attr "$window" -reverse -dim bold muted/surface
+    local left=├ right=┤
+    if [[ $window == top_win ]]; then row=$((height-1)); joint=┬
+    else joint=┴; fi
+    if (( TOP_H == 3 )); then
+      ui_border "$window"
+    elif [[ $window == top_win ]]; then
+      left=┌; right=┐
+      [[ $UI_BORDER_MODE == rounded ]] && { left=╭; right=╮; }
+    else
+      left=└; right=┘
+      [[ $UI_BORDER_MODE == rounded ]] && { left=╰; right=╯; }
+    fi
+    line="$left${(pl:$((width-2))::─:)}$right"
+    (( SIDE_W )) && line[SIDE_W+1]=$joint
+    zcoder_curses move "$window" "$row" 0
+    zcoder_curses string "$window" "$line"
   fi
-  zcoder_clip "$title" "$width"
-  zcoder_curses string "$window" "$REPLY"
-  ui_attr "$window" -reverse -dim -bold default/default
+  return 0
 }
 
 _ui_paint_sidebar() {
   (( UI_ACTIVE && SIDE_W > 0 )) || return 0
-  local -i defer_refresh="${1:-0}"
-  local policy="$ZCODER_COMMAND_POLICY" divider="" display=""
-  local session_id="" title="" skill_name=""
-  local -a names=(list_files read_file read_file_range)
-  local -i inner_h=$(( SCREEN_H - TOP_H - INPUT_H - FOOT_H - 2 )) inner_w=$(( SIDE_W - 2 ))
-  local -i i row current_index=1 session_start=1 session_rows divider_row bottom_needed inactive_skills=0
-  [[ "$ZCODER_PROFILE" == sysadmin ]] && policy="per-command"
-  (( ! ${TOOL_PATCH_RETRY_REQUIRED:-0} )) && names+=(write_file)
-  names+=(apply_patch search run_command)
-  for skill_name in "${SKILL_DISCOVERABLE_NAMES[@]}"; do
-    if ! _skills_is_active "$skill_name"; then
-      inactive_skills=1
-      break
-    fi
-  done
-  (( inactive_skills )) && names+=(activate_skill)
-  (( ${#SKILL_ACTIVE_NAMES} > 0 )) && names+=(read_skill_resource)
-  names+=(finish)
-
-  bottom_needed=$(( ${#names} + 5 ))
-  divider_row=$(( inner_h - bottom_needed + 1 ))
-  (( divider_row < 2 )) && divider_row=2
-  session_rows=$(( divider_row - 1 ))
-  current_index=${SESSION_IDS[(Ie)$CURRENT_SESSION_ID]}
-  (( current_index > 0 )) || current_index=1
-  if (( current_index > session_rows )); then
-    session_start=$(( current_index - session_rows + 1 ))
-  fi
+  local -i defer_refresh=${1:-0} height=$((SCREEN_H-TOP_H-INPUT_H-FOOT_H))
+  local -i i row current=${SESSION_IDS[(Ie)$CURRENT_SESSION_ID]} first=1
+  local -i start=$(( 1 + !UI_COMPACT ))
+  local -i rows=$(( height-start )) meta=0 label_width=$(( SIDE_W-6 ))
+  local label style='bold accent/surface'
+  local guides="${#INSTRUCTION_SOURCES} guides" profile=${ZCODER_PROFILE:-coding}
+  (( ${#INSTRUCTION_SOURCES} == 1 )) && guides='1 guide'
+  # Leave a gap before workspace details without pushing sessions offscreen.
+  if (( rows >= 12 && rows >= ${#SESSION_IDS}+4 )); then meta=3
+  elif (( rows > 4 && rows >= ${#SESSION_IDS}+2 )); then meta=1; fi
+  (( rows-=meta ))
+  if (( current > rows )); then first=$((current-rows+1)); fi
 
   zcoder_curses clear side_win
-  _ui_panel_frame side_win sidebar " [1] Sessions (${#SESSION_IDS}) " "$(( SIDE_W - 4 ))"
-
-  row=1
-  for (( i=session_start; i<=${#SESSION_IDS} && row<=session_rows; i++ )); do
-    session_id="${SESSION_IDS[i]}"
-    title="${SESSION_TITLES[i]:-Untitled}"
-    display="$title"
-    zcoder_pad "$display" $(( inner_w - 4 )); display="$REPLY"
-    zcoder_curses move side_win $row 1
-    if [[ "$session_id" == "$CURRENT_SESSION_ID" ]]; then
-      ui_attr side_win bold green/black
-      zcoder_curses string side_win " ▶ $display"
-    else
-      ui_attr side_win dim white/black
-      zcoder_curses string side_win "   $display"
-    fi
-    (( row++ ))
-  done
-
-  divider="${(pl:inner_w::─:)}"
-  if (( divider_row <= inner_h )); then
-    zcoder_curses move side_win $divider_row 1
-    ui_attr side_win dim cyan/black
-    zcoder_curses string side_win "$divider"
+  [[ $UI_FOCUS == sidebar ]] && style='reverse bold accent/surface'
+  if (( TOP_H > 1 )); then
+    ui_attr side_win -reverse -bold -dim frame/surface
+    for (( row=0; row<height; row++ )); do
+      zcoder_curses move side_win "$row" 0
+      zcoder_curses string side_win '│'
+    done
   fi
-  row=$(( divider_row + 1 ))
-  if (( row <= inner_h )); then zcoder_curses move side_win $row 2; ui_attr side_win dim cyan/black; zcoder_curses string side_win "${ZCODER_PROFILE} · Guides: ${#INSTRUCTION_SOURCES}"; fi
-  (( row++ ))
-  if (( row <= inner_h )); then zcoder_curses move side_win $row 2; ui_attr side_win bold white/black; zcoder_curses string side_win "Available tools"; fi
-  (( row++ ))
-  for (( i=1; i<=${#names}; i++ )); do
-    (( row > inner_h )) && break
-    zcoder_curses move side_win $row 2
-    [[ "${names[i]}" == run_command ]] && ui_attr side_win yellow/black || ui_attr side_win dim white/black
-    zcoder_curses string side_win "• ${names[i]}"
-    (( row++ ))
+  ui_draw_row side_win 0 2 "$((SIDE_W-3))" "$style" " [1] Sessions (${#SESSION_IDS}) "
+  for (( i=first, row=start; i<=${#SESSION_IDS} && row<start+rows; i++,row++ )); do
+    label="${SESSION_TITLES[i]:-Untitled}"
+    zcoder_terminal_safe "${label//$'\n'/ }"
+    if (( ${(m)#REPLY} > label_width )); then
+      zcoder_clip "$REPLY" "$((label_width-1))"; REPLY+=…
+    fi
+    if [[ "${SESSION_IDS[i]}" == "$CURRENT_SESSION_ID" ]]; then
+      zcoder_pad "$REPLY" "$label_width"
+      local current_style='bold success/surface'
+      [[ $UI_FOCUS == sidebar ]] && current_style='bold reverse accent/surface'
+      ui_draw_row side_win "$row" 1 "$((SIDE_W-2))" "$current_style" " ▶ $REPLY"
+    else
+      ui_draw_row side_win "$row" 4 "$label_width" 'text/surface' "$REPLY"
+    fi
   done
-  if (( row <= inner_h )); then zcoder_curses move side_win $row 2; ui_attr side_win bold white/black; zcoder_curses string side_win "Shell approval"; fi
-  (( row++ ))
-  if (( row <= inner_h )); then zcoder_curses move side_win $row 2; ui_attr side_win yellow/black; zcoder_curses string side_win "$policy"; fi
+  if (( meta )); then
+    if (( meta == 3 )); then
+      ui_draw_row side_win "$((height-3))" 3 "$((SIDE_W-4))" 'bold accent/surface' 'Workspace'
+      ui_draw_row side_win "$((height-1))" 3 "$((SIDE_W-4))" 'accent/surface' '/tools   /context'
+    fi
+    zcoder_terminal_safe "$profile · $guides"
+    ui_draw_row side_win "$((height-1-(meta==3)))" 3 "$((SIDE_W-4))" 'text/surface' "${REPLY//$'\n'/ }"
+  fi
   (( defer_refresh )) || terminal_refresh side_win
 }
 
@@ -1033,9 +1099,59 @@ _ui_add_wrapped() {
   done
 }
 
+# Keep the outcome visible even if the target has to be elided. Preserve
+# argument/result text and the full transcript's transport-independent labels.
+_ui_tool_heading() {
+  local -i i=$1 width=$2 room tail
+  local time=$3
+  local outcome=${UI_TOOL_STATES[i]} style='muted/surface' mark='▶' stamp=''
+  local summary="${UI_TOOL_SUMMARIES[i]:-${UI_TOOL_NAMES[i]}}" label target='' prefix
+  case $outcome in
+    completed) outcome=done; style='success/surface' ;;
+    failed) style='bold error/surface' ;;
+    interrupted|pending) style='bold warning/surface' ;;
+    running) style='bold accent/surface' ;;
+  esac
+  (( ${UI_BLOCK_OPEN[i]:-1} )) && mark='▼'
+  zcoder_terminal_safe "$summary"; summary="${REPLY//$'\n'/ }"
+  label=$summary
+  if [[ $summary == *'('*')' ]]; then
+    label=${summary%%\(*}
+    target="${summary#*\(}"; target="${target%\)}"
+  fi
+  prefix="  $mark ${(r:7:)outcome}  "
+  [[ $outcome == interrupted ]] && prefix="  $mark interrupted  "
+  (( width < 46 )) && prefix="$mark $outcome "
+  if [[ -n $target ]]; then
+    label+='  '
+    room=$(( width-${(m)#prefix}-${(m)#label} ))
+    if (( room > 0 && ${(m)#target} > room )); then
+      tail=0
+      case ${UI_TOOL_NAMES[i]} in
+        read_file|read_file_range|list_files|replace_text|write_file|read_skill_resource)
+          tail=$(( (room-1)*2/3 )) ;;
+      esac
+      # m counts display cells. Left padding keeps the filename end when a
+      # path is too wide, right padding retains the beginning of a command.
+      zcoder_clip "$target" "$((room-tail-1))"
+      if (( tail )); then target="$REPLY…${(ml:$tail:)target}"
+      else target="$REPLY…"; fi
+    fi
+  fi
+  if (( ${UI_BLOCK_OPEN[i]:-1} )) &&
+     (( ${(m)#prefix}+${(m)#label}+${(m)#target}+${(m)#time}+2 <= width )); then
+    stamp="  $time"
+  fi
+  _ui_add_line "$prefix$label$target$stamp" "$style"
+  _ui_add_segment "$prefix" "$style"
+  _ui_add_segment "$label" 'bold accent/surface'
+  _ui_add_segment "$target" 'text/surface'
+  _ui_add_segment "$stamp" 'muted/surface'
+}
+
 _ui_render_one_message() {
   local -i i=$1 width=$2 think_lines group continuation
-  local role content thinking time attr title tool_attr="bold yellow/black"
+  local role content thinking time attr=white/black title
   local -a thinking_lines=()
   UI_MESSAGE_STARTS[i]=$(( ${#UI_LINES} + 1 ))
   UI_MESSAGE_SEGMENT_STARTS[i]=$(( ${#UI_SEGMENT_TEXTS} + 1 ))
@@ -1044,47 +1160,61 @@ _ui_render_one_message() {
   continuation=$(( group > 0 && group != i ))
   (( continuation && ! ${UI_BLOCK_OPEN[group]:-1} )) && return 0
   role="${UI_ROLES[i]}"; content="${UI_CONTENTS[i]}"; thinking="${UI_THINKINGS[i]}"; time="${UI_TIMES[i]}"
-  case "$role" in
-    user) title="🧑 You  ${time}"; attr="green/black" ;;
-    assistant) title="🤖 Assistant  ${time}"; attr="white/black" ;;
-    tool) title="⚙ Tool activity  ${time}"; attr="white/black" ;;
-    claude) title="◇ Claude consultant  ${time}"; attr="cyan/black" ;;
-    codex) title="◇ Codex consultant  ${time}"; attr="cyan/black" ;;
-    agy) title="◇ Antigravity consultant  ${time}"; attr="cyan/black" ;;
-    opencode) title="◇ OpenCode consultant  ${time}"; attr="cyan/black" ;;
-    claude_worker) title="◆ Claude worker  ${time}"; attr="green/black" ;;
-    codex_worker) title="◆ Codex worker  ${time}"; attr="green/black" ;;
-    agy_worker) title="◆ Antigravity worker  ${time}"; attr="green/black" ;;
-    opencode_worker) title="◆ OpenCode worker  ${time}"; attr="green/black" ;;
-    relay) title="↪ Agent relay  ${time}"; attr="magenta/black" ;;
-    error) title="⚠ Error  ${time}"; attr="red/black" ;;
-    *) title="ℹ ${role}  ${time}"; attr="magenta/black" ;;
-  esac
-  (( i == UI_STREAM_INDEX )) && title+=" · receiving"
-  if [[ "$role" == tool && -n "${UI_TOOL_NAMES[i]:-}" ]]; then
-    title="${UI_TOOL_SUMMARIES[i]:-${UI_TOOL_NAMES[i]}} · ${UI_TOOL_STATES[i]}  ${time}"
-    zcoder_terminal_safe "$title"; title="$REPLY"
-    case "${UI_TOOL_STATES[i]}" in
-      completed) tool_attr="bold green/black" ;;
-      failed) tool_attr="bold red/black" ;;
-      running) tool_attr="bold cyan/black" ;;
-    esac
+  # Leading gaps belong to the incoming event. Appending a folded tool
+  # never needs to modify the already cached event above it.
+  if (( ! UI_COMPACT )) &&
+     [[ $i == 1 || ( -n ${UI_LINES[-1]} && ! ( $role == tool && ${UI_ROLES[i-1]} == tool &&
+       ${UI_BLOCK_OPEN[i-1]:-1} == 0 && ${UI_BLOCK_OPEN[i]:-1} == 0 ) ) ]]; then
+    _ui_add_line '' default/default
+    UI_LINE_NATIVE[-1]=gap
+    (( UI_MESSAGE_STARTS[i]++ ))
   fi
-  if [[ -n "$content" || "$role" == assistant ]]; then
-    [[ "${UI_BLOCK_OPEN[i]:-1}" == 0 ]] && title="▶ ${title}" || title="▼ ${title}"
+  # Assistant continuations share their first heading. Avoid allocating or
+  # formatting another one on every update of the streaming suffix.
+  if [[ $role != assistant ]] || (( ! continuation || i == UI_STREAM_INDEX )); then
+    if [[ $time == *[^0-9:]* ]]; then
+      zcoder_terminal_safe "$time"; time="${REPLY//$'\n'/ }"
+    fi
+    if [[ $role == tool && -n ${UI_TOOL_NAMES[i]:-} ]]; then
+      _ui_tool_heading "$i" "$width" "$time"
+    elif [[ $role == assistant ]] && (( continuation )); then
+      _ui_add_line "  receiving · $time" "dim $attr"
+    else
+      case "$role" in
+        user) title='🧑 You'; attr='success/surface' ;;
+        assistant) title='🤖 Assistant'; attr='accent/surface' ;;
+        tool) title="⚙ Tool activity"; attr="muted/surface" ;;
+        claude) title="◇ Claude consultant"; attr="cyan/black" ;;
+        codex) title="◇ Codex consultant"; attr="cyan/black" ;;
+        agy) title="◇ Antigravity consultant"; attr="cyan/black" ;;
+        opencode) title="◇ OpenCode consultant"; attr="cyan/black" ;;
+        claude_worker) title="◆ Claude worker"; attr="green/black" ;;
+        codex_worker) title="◆ Codex worker"; attr="green/black" ;;
+        agy_worker) title="◆ Antigravity worker"; attr="green/black" ;;
+        opencode_worker) title="◆ OpenCode worker"; attr="green/black" ;;
+        relay) title="↪ Agent relay"; attr="magenta/black" ;;
+        error) title="⚠ Error"; attr="red/black" ;;
+        *) title="ℹ ${role}"; attr="magenta/black" ;;
+      esac
+      if [[ -n $content || $role == assistant ]]; then
+        [[ "${UI_BLOCK_OPEN[i]:-1}" == 0 ]] && title=" ▶ $title" || title=" ▼ $title"
+      fi
+      if (( i == UI_STREAM_INDEX )); then
+        time+=" · receiving"
+        (( ${(m)#title}+2+${(m)#time} > width )) && time=receiving
+        (( ${(m)#title}+2+${(m)#time} > width )) && { title="▼ receiving"; time=''; }
+      fi
+      if [[ -n $time ]] && (( ${(m)#title}+2+${(m)#time} <= width )); then
+        _ui_add_line "$title  $time" "bold $attr"
+        _ui_add_segment "$title" "bold $attr"
+        _ui_add_segment "  $time" "muted/surface"
+      else
+        _ui_add_line "$title" "bold $attr"
+      fi
+    fi
   fi
-  if [[ "$role" == tool ]]; then
-    (( continuation )) && title="  ${title}"
-    _ui_add_line "$title" "$tool_attr"
-  elif (( ! continuation )); then
-    _ui_add_line "$title" "bold $attr"
-  elif (( i == UI_STREAM_INDEX )); then
-    _ui_add_line "  receiving · ${time}" "dim $attr"
-  fi
-  if (( group == i && ! ${UI_BLOCK_OPEN[i]:-1} )); then
-    _ui_add_line "" default/default
-    return 0
-  fi
+  [[ $role == assistant ]] && attr=white/black
+  (( group == i && ! ${UI_BLOCK_OPEN[i]:-1} )) && return 0
   if [[ -n "$thinking" ]]; then
     thinking_lines=("${(@f)thinking}")
     think_lines=${#thinking_lines}
@@ -1119,7 +1249,7 @@ _ui_render_one_message() {
     case "$role" in
       user)
         zcoder_terminal_safe "$content"
-        _ui_add_markdown "$REPLY" "$width" "$attr" newline
+        _ui_add_markdown "$REPLY" "$width" "white/black" newline
         ;;
       assistant|claude|codex|agy|opencode|*_worker)
         zcoder_terminal_safe "$content"
@@ -1128,7 +1258,41 @@ _ui_render_one_message() {
       *) _ui_add_wrapped "$content" "$width" "  " "$attr" ;;
     esac
   fi
-  _ui_add_line "" default/default
+  return 0
+}
+
+_ui_welcome() {
+  local -i width=$1
+  local shell='' label=Shell
+  ui_shell_policy
+  case $REPLY in
+    …) shell='Waiting for server policy' ;;
+    ask) shell='Ask before running commands' ;;
+    per-command) shell='Ask for each command' ;;
+    allow) shell='Commands allowed without prompting' ;;
+    deny) shell='Commands disabled' ;;
+  esac
+  if [[ ${REMOTE_MODE:-local} == client && $REPLY != … ]]; then label='Shell at connection'; fi
+  (( UI_COMPACT )) || _ui_add_line '' default/default
+  _ui_add_line "  👋 Welcome to pcoder.psh" 'bold accent/surface'
+  (( UI_COMPACT )) || _ui_add_line '' default/default
+  if [[ ${ZCODER_PROFILE:-coding} == coding ]] && (( ! UI_COMPACT && width >= 58 )); then
+    _ui_add_wrapped 'Ask me to explain code, fix a bug, or run the tests.' "$width" '  ' 'text/surface'
+  else
+    _ui_add_wrapped 'What should we work on?' "$width" '  ' 'text/surface'
+  fi
+  _ui_add_wrapped "$label · $shell" "$width" '  ' 'text/surface'
+  (( UI_COMPACT )) || _ui_add_line '' default/default
+  local -a shortcuts=(/sessions 'Resume a session' /tools 'Inspect tools' /help 'Browse shortcuts')
+  if (( ! UI_COMPACT )) && [[ ${REMOTE_MODE:-local} != client ]]; then
+    shortcuts=(/model 'Switch models' "${shortcuts[@]}")
+  fi
+  local command_name description
+  for command_name description in "${shortcuts[@]}"; do
+    _ui_add_line "  ${(r:12:)command_name}$description" 'text/surface'
+    _ui_add_segment "  ${(r:12:)command_name}" 'bold accent/surface'
+    _ui_add_segment "$description" 'text/surface'
+  done
 }
 
 ui_render_messages() {
@@ -1141,20 +1305,15 @@ ui_render_messages() {
   UI_ASSISTANT_GROUPS=()
   UI_RENDER_DIRTY_FROM=0
   if (( count == 0 )); then
-    _ui_add_line "" default/default
-    _ui_add_line "  👋 Welcome to pcoder.psh" "bold cyan/black"
-    _ui_add_line "" default/default
-    _ui_add_line "  Ask for a change, investigation, or build. The model can inspect and edit" "dim white/black"
-    _ui_add_line "  the workspace with tools. Shell commands always require your approval." "dim white/black"
-    _ui_add_line "" default/default
-    _ui_add_line "  /model NAME   switch model       /host HOST   switch Ollama server" "dim cyan/black"
-    _ui_add_line "  /new          start saved job    /help        show shortcuts" "dim cyan/black"
+    UI_RENDER_COUNT=0
+    UI_RENDER_CACHE_KEY=''
+    _ui_welcome "$width"
     return 0
   fi
   for (( i=1; i<=count; i++ )); do
     _ui_render_one_message "$i" "$width"
   done
-  UI_RENDER_CACHE_KEY="${UI_TRANSCRIPT_GENERATION}:${width}:${ZCODER_MODEL}:${UI_MARKDOWN_BACKEND}"
+  UI_RENDER_CACHE_KEY="${UI_TRANSCRIPT_GENERATION}:${width}:${ZCODER_MODEL}:${UI_MARKDOWN_BACKEND}:${UI_COMPACT}"
   UI_RENDER_COUNT=$count
 }
 
@@ -1162,19 +1321,39 @@ _ui_paint_chat() {
   (( UI_ACTIVE )) || return 0
   if (( UI_DOCUMENT_TAB > 3 )); then _ui_document_tab_draw; return 0; fi
   local -i defer_refresh="${1:-0}"
-  local -i inner_w=$(( SCREEN_W - SIDE_W - 2 )) inner_h=$(( SCREEN_H - TOP_H - INPUT_H - FOOT_H - 2 ))
-  local -i total row idx max_scroll segment_start segment_count segment_index
-  local attr="" padding="${(pl:inner_w:: :)}" cache_key="${UI_TRANSCRIPT_GENERATION}:${inner_w}:${ZCODER_MODEL}:${UI_MARKDOWN_BACKEND}"
+  local -i inner_w=$(( SCREEN_W - SIDE_W - 2 )) inner_h=$(( SCREEN_H - TOP_H - INPUT_H - FOOT_H - 1 ))
+  local -i total row idx max_scroll segment_start segment_count segment_index selected=0
+  local attr="" padding="${(pl:inner_w:: :)}" cache_key="${UI_TRANSCRIPT_GENERATION}:${inner_w}:${ZCODER_MODEL}:${UI_MARKDOWN_BACKEND}:${UI_COMPACT}"
   local -a row_spans=()
   local -i message_count=${#UI_ROLES} render_index
   if [[ "$cache_key" != "$UI_RENDER_CACHE_KEY" ]] || \
      (( message_count < UI_RENDER_COUNT )) || (( UI_RENDER_COUNT == 0 && message_count > 0 )); then
+    # Anchor a manual scroll to the same event across rewraps and density
+    # changes. This lookup runs only when replacing the whole cached layout.
+    local -i anchor=0 offset=0 lo=1 hi=$UI_RENDER_COUNT mid
+    if (( ! UI_AUTO_SCROLL && UI_SCROLL > 0 && hi <= message_count )) &&
+       [[ $UI_RENDER_CACHE_KEY == "${UI_TRANSCRIPT_GENERATION}:"* ]]; then
+      while (( lo <= hi )); do
+        mid=$(( (lo+hi)/2 ))
+        if (( UI_MESSAGE_STARTS[mid] <= UI_SCROLL+1 )); then
+          anchor=$mid; lo=$(( mid+1 ))
+        else hi=$(( mid-1 )); fi
+      done
+      (( anchor )) && offset=$(( UI_SCROLL+1-UI_MESSAGE_STARTS[anchor] ))
+    fi
     ui_render_messages "$inner_w"
+    if (( anchor )); then
+      UI_SCROLL=$(( UI_MESSAGE_STARTS[anchor]-1+offset ))
+      if (( anchor < message_count && UI_SCROLL >= UI_MESSAGE_STARTS[anchor+1]-1 )); then
+        UI_SCROLL=$(( UI_MESSAGE_STARTS[anchor+1]-2 ))
+      fi
+    fi
   else
     if (( UI_RENDER_DIRTY_FROM > 0 && UI_RENDER_DIRTY_FROM <= UI_RENDER_COUNT )); then
       # Discard only the stale suffix. Expanding the retained prefix of every
       # array copies the entire transcript on each streamed update.
       local -i first_line=$(( UI_MESSAGE_STARTS[UI_RENDER_DIRTY_FROM] ))
+      [[ ${UI_LINE_NATIVE[first_line-1]:-} == gap ]] && (( first_line-- ))
       local -i first_segment=$(( UI_MESSAGE_SEGMENT_STARTS[UI_RENDER_DIRTY_FROM] ))
       UI_LINES[first_line,-1]=()
       UI_ATTRS[first_line,-1]=()
@@ -1203,8 +1382,9 @@ _ui_paint_chat() {
     if (( selected_group > 0 && ! ${UI_BLOCK_OPEN[selected_group]:-1} )); then
       UI_SELECTED_EVENT=$selected_group
     fi
+    selected=${UI_MESSAGE_STARTS[UI_SELECTED_EVENT]:-1}
     if (( UI_REVEAL_SELECTED )); then
-      local -i selected_line=${UI_MESSAGE_STARTS[UI_SELECTED_EVENT]:-1}
+      local -i selected_line=$selected
       if (( selected_line <= UI_SCROLL )); then
         UI_SCROLL=$(( selected_line - 1 ))
       elif (( selected_line > UI_SCROLL + inner_h )); then
@@ -1217,16 +1397,20 @@ _ui_paint_chat() {
   (( UI_SCROLL < 0 )) && UI_SCROLL=0
   ui_selection_cancel
   zcoder_curses clear chat_win
-  [[ "$UI_FOCUS" == chat ]] && ui_attr chat_win -dim bold accent/surface || ui_attr chat_win -dim -bold border/surface
-  ui_border chat_win
+  _ui_frame chat_win "$((inner_w+2))" "$((inner_h+1))"
   if (( ${#UI_DOCUMENT_PATHS} )); then
     _ui_document_tabs_draw
   else
-    ui_draw_row chat_win 0 2 "$(( inner_w-2 ))" 'bold cyan/black' " Agent Transcript (${#UI_ROLES} events) "
+    local heading=" Agent Transcript (${#UI_ROLES} events) " heading_style='bold accent/surface'
+    (( ${#UI_ROLES} == 1 )) && heading=' Agent Transcript (1 event) '
+    (( inner_w < ${#heading}+2 )) && heading=' Transcript '
+    [[ $UI_FOCUS == chat ]] && heading_style='reverse bold accent/surface'
+    ui_draw_row chat_win 0 2 "$((inner_w-2))" "$heading_style" "$heading"
   fi
   for (( row=1; row<=inner_h; row++ )); do
     idx=$(( UI_SCROLL + row ))
-    (( idx <= total )) || continue
+    (( idx <= total )) || break
+    [[ ${UI_LINE_NATIVE[idx]:-} == gap ]] && continue
     if [[ "${UI_LINE_NATIVE[idx]:-0}" == diff:* ]]; then
       local diff_position="${UI_LINE_NATIVE[idx]#diff:}" diff_event='' diff_first=''
       local -i diff_height=1
@@ -1240,7 +1424,9 @@ _ui_paint_chat() {
     fi
     row_spans=()
     segment_count=${UI_LINE_SEGMENT_COUNTS[idx]:-0}
-    if (( segment_count > 0 )); then
+    if (( idx == selected )); then
+      row_spans+=("${UI_ATTRS[idx]} reverse bold" "${UI_LINES[idx]}$padding")
+    elif (( segment_count > 0 )); then
       segment_start=${UI_LINE_SEGMENT_STARTS[idx]}
       for (( segment_index=segment_start; segment_index<segment_start+segment_count; segment_index++ )); do
         row_spans+=("${UI_SEGMENT_ATTRS[segment_index]}" "${UI_SEGMENT_TEXTS[segment_index]}")
@@ -1248,9 +1434,6 @@ _ui_paint_chat() {
       row_spans+=("default/default" "$padding")
     else
       attr="${UI_ATTRS[idx]}"
-      if [[ "$UI_FOCUS" == chat ]] && (( UI_SELECTED_EVENT > 0 && idx == ${UI_MESSAGE_STARTS[UI_SELECTED_EVENT]:-0} )); then
-        attr="${attr} reverse bold"
-      fi
       row_spans+=("$attr" "${UI_LINES[idx]}$padding")
     fi
     if [[ "${UI_LINE_NATIVE[idx]:-0}" == 1 ]]; then
@@ -1266,21 +1449,38 @@ _ui_paint_chat() {
 _ui_paint_input() {
   (( UI_ACTIVE )) || return 0
   local -i defer_refresh="${1:-0}"
-  local -i max_rows=$(( INPUT_H - UI_SLASH_ROWS - 2 )) row visual_row cursor_y cursor_x total
-  local visible="" marker="" title=" [2] Prompt (Enter sends · Alt-Enter newline) "
+  local -i title_row=$(( TOP_H > 1 ))
+  local -i max_rows=$(( INPUT_H - UI_SLASH_ROWS - TOP_H )) row visual_row cursor_y cursor_x total
+  local visible="" marker="" title=" [2] Prompt " hint=" Alt+Enter newline "
   ui_input_width
   input_layout "$REPLY" "$max_rows"
   if (( UI_ACTIVITY_DEPTH > 0 )); then
-    title=" [2] Prompt (draft · send after activity finishes) "
-    [[ -n "${INPUT_QUEUE_TURN_ID:-}${REMOTE_INPUT_TURN_ID:-}" ]] && title=" [2] Prompt (Enter: steer · Ctrl+G: follow-up) "
+    hint=" Draft only · send when work finishes "
+    if [[ -n "${INPUT_QUEUE_TURN_ID:-}${REMOTE_INPUT_TURN_ID:-}" ]]; then
+      hint=" Enter steer · Ctrl+G follow-up "
+      (( SCREEN_W < 48 )) && hint=" Enter steer "
+    elif (( SCREEN_W < 54 )); then
+      hint=" Draft only "
+    fi
   fi
   total=${#INPUT_VISUAL_LINES}
   zcoder_curses clear input_win
   if (( total > INPUT_VISIBLE_ROWS && UI_ACTIVITY_DEPTH == 0 )); then
-    title=" [2] Prompt (Enter sends · Alt-Enter newline · ${INPUT_VIEW_TOP}-$(( INPUT_VIEW_TOP + INPUT_VISIBLE_ROWS - 1 ))/${total}) "
+    hint=" ${INPUT_VIEW_TOP}-$(( INPUT_VIEW_TOP + INPUT_VISIBLE_ROWS - 1 ))/${total} · Alt+Enter newline "
   fi
-  (( UI_SLASH_ROWS > 0 )) && title=" [2] Prompt (slash commands) "
-  _ui_panel_frame input_win input "$title" "$(( SCREEN_W - 4 ))"
+  (( UI_SLASH_ROWS > 0 )) && hint=" Slash commands "
+  _ui_frame input_win "$SCREEN_W" "$INPUT_H"
+  zcoder_curses move input_win "$title_row" 2
+  if [[ $UI_FOCUS == input ]]; then ui_attr input_win bold accent/surface
+  else ui_attr input_win muted/surface; fi
+  zcoder_clip "$title" "$((SCREEN_W-3))"
+  zcoder_curses string input_win "$REPLY"
+  local -i hint_x=$((SCREEN_W-${(m)#hint}-2))
+  if (( hint_x > ${#title}+2 )); then
+    zcoder_curses move input_win "$title_row" "$hint_x"
+    ui_attr input_win -bold muted/surface
+    zcoder_curses string input_win "$hint"
+  fi
   for (( row=1; row<=INPUT_VISIBLE_ROWS; row++ )); do
     visual_row=$(( INPUT_VIEW_TOP + row - 1 ))
     visible="${INPUT_VISUAL_LINES[visual_row]}"
@@ -1288,10 +1488,10 @@ _ui_paint_input() {
     (( visual_row == 1 )) && marker="❯"
     (( row == 1 && INPUT_VIEW_TOP > 1 )) && marker="↑"
     (( row == INPUT_VISIBLE_ROWS && visual_row < total )) && marker="↓"
-    zcoder_curses move input_win $row 2
-    ui_attr input_win bold green/black
+    zcoder_curses move input_win "$((row+title_row))" 2
+    ui_attr input_win -dim bold accent/surface
     zcoder_curses string input_win "$marker "
-    ui_attr input_win white/black
+    ui_attr input_win -bold text/surface
     zcoder_curses string input_win "$visible"
   done
   (( UI_SLASH_ROWS > 0 )) && ui_slash_draw
@@ -1301,7 +1501,7 @@ _ui_paint_input() {
   (( cursor_y > INPUT_VISIBLE_ROWS )) && cursor_y=$INPUT_VISIBLE_ROWS
   (( cursor_x < 4 )) && cursor_x=4
   (( cursor_x > SCREEN_W - 2 )) && cursor_x=$(( SCREEN_W - 2 ))
-  zcoder_curses move input_win $cursor_y $cursor_x
+  zcoder_curses move input_win "$((cursor_y+title_row))" $cursor_x
   (( defer_refresh )) || terminal_refresh input_win
 }
 
@@ -1321,26 +1521,50 @@ ui_input_changed() {
 
 _ui_paint_footer() {
   (( UI_ACTIVE )) || return 0
-  local -i defer_refresh="${1:-0}"
-  local text=" Enter Send  Tab Focus  ^Q Quit  /help More"
-  [[ "$UI_FOCUS" == chat ]] && text=" ↑/↓ Select  Enter Fold  Tab Prompt  /help More"
-  (( UI_ACTIVITY_DEPTH > 0 )) && text=" Esc Stop  Tab Focus  /help More"
+  local -i defer_refresh="${1:-0}" remaining=$((SCREEN_W-6))
+  local key label tasks='' hint=''
+  local -a hints=() spans=()
+  # Pack complete key/action pairs by priority. A task count must never push
+  # Stop or the way out of the current mode off a short line.
   if (( ${zdraw_text_selection[selected]:-0} )); then
-    text=' Ctrl+Y Copy selection  Esc Clear  Chat view paused'
-  elif (( UI_SELECTION_ENABLED )); then
-    text+='  Drag Select'
-  fi
-  if (( UI_DOCUMENT_TAB > 3 )); then
-    text=' ↑/↓ Scroll  PgUp/PgDn Page  r Reload  x Close  Alt+3 Coding'
-    (( UI_ACTIVITY_DEPTH > 0 )) && text+='  Esc Stop'
+    hints=(Esc clear '^Y' copy '' 'Chat paused')
+  elif (( UI_DOCUMENT_TAB > 3 )); then
+    (( UI_ACTIVITY_DEPTH > 0 )) && hints+=(Esc stop)
+    hints+=(x close Alt+3 coding ↑/↓ scroll r reload PgUp/PgDn page)
+  elif (( UI_ACTIVITY_DEPTH > 0 )); then
+    hints=(Esc stop)
+    if (( SCREEN_W < 48 )) && [[ -n "${INPUT_QUEUE_TURN_ID:-}${REMOTE_INPUT_TURN_ID:-}" ]]; then
+      hints+=('^G' follow-up)
+    fi
+    hints+=(Tab focus)
+  elif [[ $UI_FOCUS == chat ]]; then
+    hints=(↑/↓ select Enter fold Tab prompt '^R' reasoning)
+  elif [[ $UI_FOCUS == sidebar ]]; then
+    hints=(↑/↓ resume Enter prompt Tab transcript '^B' hide)
+  elif (( UI_SLASH_ROWS )); then
+    hints=(Esc close Tab complete ↑/↓ select)
+  else
+    hints=(Enter send Tab focus '^Q' quit)
   fi
   if (( $+functions[tasks_summary] )); then
-    tasks_summary
-    [[ -n $REPLY ]] && text=" $REPLY · /tasks |$text"
+    tasks_summary; tasks=$REPLY
+    [[ -n $tasks ]] && hints+=(/tasks "$tasks")
   fi
-  zcoder_clip "$text" "$SCREEN_W"; text="$REPLY"
-  zcoder_curses clear foot_win; ui_attr foot_win reverse dim white/black
-  zcoder_pad "$text" "$SCREEN_W"; zcoder_curses move foot_win 0 0; zcoder_curses string foot_win "$REPLY"
+  if [[ $UI_FOCUS == input ]] && (( ! UI_ACTIVITY_DEPTH && ! UI_SLASH_ROWS &&
+      ! ${zdraw_text_selection[selected]:-0} && UI_DOCUMENT_TAB == 3 )); then
+    (( SIDE_W )) && hints+=('^B' sidebar) || hints+=(Alt+1 sessions)
+    hints+=('^P' commands)
+  fi
+  (( UI_SELECTION_ENABLED && ! ${zdraw_text_selection[selected]:-0} && UI_DOCUMENT_TAB == 3 )) && hints+=(Drag select)
+  (( remaining >= 34 )) && { hint=' /help '; (( remaining-=9 )); }
+  for key label in "${hints[@]}"; do
+    (( ${(m)#key}+${(m)#label}+1 <= remaining )) || continue
+    spans+=('bold accent/surface' " $key" 'text/surface' " $label  ")
+    (( remaining-=${(m)#key}+${(m)#label}+4 ))
+  done
+  zcoder_curses clear foot_win
+  (( ${#spans} )) && ui_draw_row foot_win 0 2 "$((SCREEN_W-4-${#hint}))" "${spans[@]}"
+  [[ -n $hint ]] && ui_draw_row foot_win 0 "$((SCREEN_W-9))" 7 'bold accent/surface' "$hint"
   (( defer_refresh )) || terminal_refresh foot_win
 }
 
@@ -1377,10 +1601,10 @@ ui_editor_input() {
   elif [[ "$ch" == $'\x17' ]]; then input_kill_word
   elif [[ "$key" == UP ]]; then
     ui_input_width
-    input_move_vertical -1 "$REPLY" $(( INPUT_H - 2 )) || input_history_previous
+    input_move_vertical -1 "$REPLY" "$INPUT_VISIBLE_ROWS" || input_history_previous
   elif [[ "$key" == DOWN ]]; then
     ui_input_width
-    input_move_vertical 1 "$REPLY" $(( INPUT_H - 2 )) || input_history_next
+    input_move_vertical 1 "$REPLY" "$INPUT_VISIBLE_ROWS" || input_history_next
   elif [[ -n "$ch" && "$ch" == [[:print:]] ]]; then input_insert "$ch"
   else return 1
   fi

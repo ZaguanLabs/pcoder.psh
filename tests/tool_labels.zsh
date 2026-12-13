@@ -30,7 +30,7 @@ tool_label_tests() {
   assert_eq 'Read(src/[draft].zsh)' "${UI_TOOL_SUMMARIES[1]}" "completed tool headings retain the relative display label"
   assert_eq "file mentions $original_path" "${UI_TOOL_RESULTS[1]}" "display shortening never rewrites file contents or tool results"
   ui_render_messages 200
-  assert_contains "${(F)UI_LINES}" 'Read(src/[draft].zsh)' "rendered collapsed tool headings show the friendly relative label"
+  assert_contains "${(F)UI_LINES}" 'Read  src/[draft].zsh' "rendered collapsed tool headings show the friendly relative label"
   assert_not_contains "${(F)UI_LINES}" "$ZCODER_WORKSPACE" "collapsed tool headings omit the absolute workspace prefix"
   ui_plain_transcript
   assert_contains "$REPLY" 'Read(src/[draft].zsh)' "plain transcript headings use the same readable label"

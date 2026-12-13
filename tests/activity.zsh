@@ -1,7 +1,7 @@
 # The parent suite supplies the curses recorder and real UI functions.
 UI_ACTIVE=1; UI_MODAL_ACTIVE=0; UI_ACTIVITY_DEPTH=0
 UI_FOCUS=input; SCREEN_H=40; SCREEN_W=120; SIDE_W=25
-INPUT_H=3; TOP_H=3; FOOT_H=1
+TOP_H=3; INPUT_H=4; FOOT_H=1
 STATE_ENABLED=0
 input_reset
 transcript_reset

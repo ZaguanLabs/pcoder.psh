@@ -155,6 +155,17 @@ hardening_conversation_tests() {
   assert_eq "${nested%\}},\"input_id\":\"queue-1\"}" "$AGENT_MESSAGES[-1]" 'transport normalization preserves the saved receipt'
   AGENT_MESSAGES[3,-1]=()
 
+  local MATCH=preserved
+  local plain='{"role":"user","content":"ø界, \"input_id\":\"quoted\""}'
+  AGENT_MESSAGES+=("$plain" "$plain")
+  agent_history_payload_json 3
+  assert_eq "$plain,$plain" "$REPLY" 'an ordinary history slice preserves Unicode and quoted text byte for byte'
+  AGENT_MESSAGES+=('{"role":"user","content":"last","input_id":"a\"b"}')
+  agent_history_payload_json 3
+  assert_eq "$plain,$plain,"'{"role":"user","content":"last"}' "$REPLY" 'a receipt in the last record is stripped after non-ASCII text'
+  assert_eq preserved "$MATCH" 'history scanning does not replace caller match state'
+  AGENT_MESSAGES[3,-1]=()
+
   local saved_parser="${functions[json_parse_ollama_response]}" saved_schema="${functions[agent_tools_schema_json]}"
   local -i parser_calls=0 schema_calls=0
   functions[_hardening_real_parser]="$saved_parser"

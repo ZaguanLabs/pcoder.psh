@@ -20,7 +20,7 @@ def run(profile='auto', backend='auto', markdown='auto', selection='auto'):
     if pid == 0:
         os.close(control_w); os.close(report_r)
         os.set_inheritable(control_r, True); os.set_inheritable(report_w, True)
-        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 92, 0, 0))
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 104, 0, 0))
         os.environ.update(TERM='xterm-256color', LC_ALL='C.UTF-8', ZCODER_COLOR=profile, NO_COLOR='')
         os.environ.update(ZCODER_MARKDOWN=markdown, ZCODER_MOUSE_SELECTION=selection)
         os.environ.pop('LINES', None); os.environ.pop('COLUMNS', None)
@@ -52,13 +52,14 @@ def run(profile='auto', backend='auto', markdown='auto', selection='auto'):
             assert initial['enabled']==0
         else:
             assert initial['enabled']==1, initial
+            assert initial['side']==25
             baseline=step(command='snapshot')
             step() # mouse reporting enabled by the first read
             content=[r for r in initial['rows'] if r['col']>=0 and r['text']]
             first=content[0]; x=initial['side']+1+first['col']; y=first['y']
             a=mouse(x,y); assert a['selected']==1, a
-            a=mouse(91,22,32); assert a['active']==1, a
-            a=mouse(91,22,release=True); assert a['active']==0 and a['selected']==1, a
+            a=mouse(103,22,32); assert a['active']==1, a
+            a=mouse(103,22,release=True); assert a['active']==0 and a['selected']==1, a
             assert a['text'].startswith('Alpha beta gamma delta epsilon'), repr(a['text'])
             assert 'mu nu xi omicron' in a['text'], repr(a['text'])
             assert '  print -r -- "hello"\n    next line' in a['text'], repr(a['text'])
@@ -79,7 +80,7 @@ def run(profile='auto', backend='auto', markdown='auto', selection='auto'):
             a=step(b'\x1b'); assert a['selected']==0
             restored=step(command='snapshot')
             assert restored['chat_win']==baseline['chat_win'], 'clearing changed base styles'
-            mouse(x,y); mouse(91,22,32); mouse(91,22,release=True)
+            mouse(x,y); mouse(103,22,32); mouse(103,22,release=True)
             a=step(command='append'); assert a['text']==copied
             a=step(b'\x19'); assert a['text']==copied
             encoded=base64.b64encode(copied.encode())
@@ -119,7 +120,7 @@ def run(profile='auto', backend='auto', markdown='auto', selection='auto'):
             assert len(diff_rows)==1, a['rows']
             d=diff_rows[0]
             mouse(a['side']+1+d['col'],d['y'])
-            mouse(91,22,32); a=mouse(91,22,release=True)
+            mouse(103,22,32); a=mouse(103,22,release=True)
             assert a['text']=='old text\nnew text\ncontext', repr(a['text'])
             a=step(command='code')
             rows=[r for r in a['rows'] if r['col']>=0]

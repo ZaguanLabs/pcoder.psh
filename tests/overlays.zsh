@@ -160,6 +160,25 @@ assert_not_contains "${(F)COMMAND_TEXTS}" '/codex!' "sysadmin palettes omit edit
 assert_contains "${(F)COMMAND_TEXTS}" '/codex ' "sysadmin palettes retain consultations"
 ZCODER_PROFILE=coding
 
+() {
+  local -i TOOL_PATCH_RETRY_REQUIRED=0
+  local -a JSON_TOOL_NAMES=(pending) JSON_TOOL_ARGS=('{}') UI_TOOL_NAMES=('' remote_read remote_read)
+  local REMOTE_MODE=local ZCODER_COMMAND_POLICY=ask
+  overlay_keys
+  OVERLAY_CHARS=(q)
+  ui_show_tools
+  assert_contains "${(F)OVERLAY_CALLS}" 'Shell · ask' 'tools inspector displays the active command policy'
+  assert_contains "${(F)OVERLAY_CALLS}" 'replace_text' 'tools inspector lists tools in the current schema'
+  assert_contains "${(F)OVERLAY_CALLS}" 'run_command' 'tools inspector identifies the shell tool'
+  assert_eq 'pending:{}' "$JSON_TOOL_NAMES[1]:$JSON_TOOL_ARGS[1]" 'inspecting tools preserves pending calls'
+  REMOTE_MODE=client
+  overlay_keys
+  OVERLAY_CHARS=(q)
+  ui_show_tools
+  assert_contains "${(F)OVERLAY_CALLS}" 'remote_read' 'remote tools inspector lists observed session tools'
+  assert_not_contains "${(F)OVERLAY_CALLS}" 'replace_text' 'remote tools inspector never assumes the local catalog'
+}
+
 # A selected command goes through the existing dispatcher only after closing.
 typeset -g OVERLAY_DISPATCHED="" OVERLAY_DISPATCH_ACTIVE=""
 handle_slash_command() { OVERLAY_DISPATCHED="$1"; OVERLAY_DISPATCH_ACTIVE="$UI_MODAL_ACTIVE"; }

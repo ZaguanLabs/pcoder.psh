@@ -24,7 +24,7 @@ while true; do
     # Check the selected marker in the actual curses window, then restore the
     # cursor so observing the fixture does not alter the next editor frame.
     zcoder_curses position input_win fixture_cursor
-    zcoder_curses move input_win $(( INPUT_VISIBLE_ROWS + 2 + (UI_SLASH_SELECTED > UI_SLASH_ROWS - 1 ? UI_SLASH_ROWS - 2 : UI_SLASH_SELECTED - 1) )) 2
+    zcoder_curses move input_win $(( INPUT_VISIBLE_ROWS + (TOP_H > 1) + 2 + (UI_SLASH_SELECTED > UI_SLASH_ROWS - 1 ? UI_SLASH_ROWS - 2 : UI_SLASH_SELECTED - 1) )) 2
     zcoder_curses querychar input_win fixture_cell
     zcoder_curses move input_win "$fixture_cursor[1]" "$fixture_cursor[2]"
     mapfile[$fixture_base.marker]=${fixture_cell[1]}

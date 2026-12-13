@@ -58,7 +58,7 @@ for budget in 14 32 80; do
   ui_render_messages "$budget"
   [[ ${UI_LINE_NATIVE[(Ie)1]} != 0 ]] || fail 'user request skipped native layout'
   [[ ${(F)UI_LINES} != *'**'* && ${(F)UI_LINES} != *'```'* && ${(F)UI_LINES} == *Heading* ]] || fail 'user Markdown layout'
-  [[ ${(F)UI_SEGMENT_ATTRS} == *'bold green/black'* ]] || fail 'user strong style lost role color'
+  [[ ${(F)UI_SEGMENT_ATTRS} == *'bold white/black'* ]] || fail 'user strong style lost text color'
 done
 [[ $UI_CONTENTS[1] == "$sample" ]] || fail 'user request changed by rendering'
 ui_plain_transcript
@@ -77,7 +77,7 @@ for budget in 14 32 80; do
   ui_render_messages "$budget"
   [[ ${UI_LINE_NATIVE[(Ie)1]} != 0 ]] || fail 'multiline prompt skipped native layout'
   [[ ${UI_LINES[(Ie)$first_row]} != 0 && ${UI_LINES[(Ie)$second_row]} != 0 ]] || fail "prompt newlines at width $budget"
-  [[ ${(F)UI_SEGMENT_ATTRS} == *'bold green/black'* ]] || fail 'multiline prompt styling'
+  [[ ${(F)UI_SEGMENT_ATTRS} == *'bold white/black'* ]] || fail 'multiline prompt styling'
   for (( row=1; row<=${#UI_LINES}; row++ )); do
     [[ $UI_LINES[row] != '  second row' || $UI_COPY_GAPS[row] == $'\n' ]] || fail 'prompt copy newline'
   done

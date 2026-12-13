@@ -104,7 +104,10 @@ transcript_tool_summary() {
     read_skill_resource) target="${JSON_OBJECT[name]:-?}:${target:-?}" ;;
   esac
   target="${target//$'\n'/ }"
-  (( ${#target} > 120 )) && target="${target[1,117]}..."
+  if (( ${#target} > 120 )); then
+    if [[ -n ${JSON_OBJECT[path]:-} ]]; then target="${target[1,39]}…${target[-80,-1]}"
+    else target="${target[1,117]}..."; fi
+  fi
   REPLY="${label}${target:+(${target})}"
 }
 

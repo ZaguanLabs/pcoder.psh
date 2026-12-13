@@ -3701,7 +3701,7 @@ source "${TEST_DIR}/slash.zsh"
 test_section sidebar
 
 UI_ACTIVE=1
-SCREEN_H=30; SCREEN_W=100; SIDE_W=0; TOP_H=3; INPUT_H=3; FOOT_H=1
+SCREEN_H=30; SCREEN_W=100; SIDE_W=0; TOP_H=3; INPUT_H=4; FOOT_H=1
 UI_SCROLL=0; UI_AUTO_SCROLL=1
 UI_ROLES=(tool)
 UI_CONTENTS=($'Write File(src/example.ts)\nconst message = "hello";\n✓ Wrote src/example.ts')
@@ -3711,8 +3711,9 @@ ui_draw_chat
 render_calls="${(j:\n:)MOCK_ZCURSES_CALLS}"
 assert_contains "$render_calls" "attr chat_win bold magenta/black" "curses renderer applies keyword attributes"
 assert_contains "$render_calls" 'string chat_win "hello"' "curses renderer writes highlighted string segments"
+assert_contains "$render_calls" 'Agent Transcript (1 event)' 'the transcript title stays visible while editing a prompt'
 
-SCREEN_H=40; SCREEN_W=120; SIDE_W=25; TOP_H=3; INPUT_H=3; FOOT_H=1
+SCREEN_H=40; SCREEN_W=120; SIDE_W=25; TOP_H=3; INPUT_H=4; FOOT_H=1
 UI_FOCUS=sidebar
 SESSION_IDS=(111_1 222_2)
 SESSION_TITLES=("Older job" "Current job")
@@ -3723,15 +3724,37 @@ ui_draw_sidebar
 sidebar_calls="${(j:\n:)MOCK_ZCURSES_CALLS}"
 assert_contains "$sidebar_calls" "Sessions (2)" "sidebar renders the resumable session log"
 assert_contains "$sidebar_calls" "Current job" "sidebar highlights the active saved job"
-assert_contains "$sidebar_calls" "───────────────────────" "tool policy is separated from sessions by a divider"
+assert_contains "$sidebar_calls" "│" "sessions and transcript share a single vertical separator"
+assert_not_contains "$sidebar_calls" 'Available tools' 'the session list no longer reserves space for the tool catalog'
 assert_not_contains "$sidebar_calls" 'string side_win Project' 'sidebar omits the duplicate project heading'
 assert_not_contains "$sidebar_calls" "string side_win ${ZCODER_WORKSPACE:t}" 'sidebar omits the duplicate workspace name'
-session_call_index=0; policy_call_index=0
-for (( render_index=1; render_index<=${#MOCK_ZCURSES_CALLS}; render_index++ )); do
-  [[ "${MOCK_ZCURSES_CALLS[render_index]}" == *"Current job"* ]] && session_call_index=$render_index
-  [[ "${MOCK_ZCURSES_CALLS[render_index]}" == "string side_win Available tools" ]] && policy_call_index=$render_index
-done
-assert_success "session log is rendered above the bottom tool policy" $(( session_call_index > 0 && policy_call_index > session_call_index ? 0 : 1 ))
+() {
+  local -i SCREEN_H=24 INPUT_H=7 UI_COMPACT=0
+  local -a SESSION_IDS=(a b c d e f g h i) SESSION_TITLES=(one two three four five six seven eight nine)
+  local CURRENT_SESSION_ID=h
+  MOCK_ZCURSES_CALLS=(); _ui_paint_sidebar 1
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'string side_win one' 'a four-line draft leaves the first of nine sessions visible'
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'string side_win nine' 'the ninth session is also visible at 120 by 24'
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" '▶ eight' 'the current session has a visible marker'
+  assert_not_contains "${(F)MOCK_ZCURSES_CALLS}" '/tools' 'workspace shortcuts leave room for the four-line draft'
+  INPUT_H=4
+  MOCK_ZCURSES_CALLS=(); _ui_paint_sidebar 1
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" '/tools   /context' 'spare sidebar space exposes workspace shortcuts'
+  SCREEN_H=19; UI_COMPACT=1
+  MOCK_ZCURSES_CALLS=(); _ui_paint_sidebar 1
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'string side_win nine' 'saved sessions keep priority over workspace shortcuts'
+  assert_not_contains "${(F)MOCK_ZCURSES_CALLS}" '/tools' 'short panels omit the extra workspace rows'
+}
+() {
+  local -i SCREEN_H=39 SCREEN_W=140 SIDE_W=35 UI_COMPACT=0
+  local -a SESSION_IDS=({1..28}) SESSION_TITLES=({1..28})
+  local CURRENT_SESSION_ID=new
+  SESSION_TITLES[1]='Investigate the status renderer'
+  MOCK_ZCURSES_CALLS=(); _ui_paint_sidebar 1
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'string side_win Investigate the status rende…' 'a long session title ends with an ellipsis and leaves room by the divider'
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'string side_win 28' 'all 28 sessions fit below the heading and spacer'
+  assert_not_contains "${(F)MOCK_ZCURSES_CALLS}" ' · ' 'workspace details need a gap below the last session'
+}
 
 MOCK_ZCURSES_CALLS=()
 ui_destroy_windows

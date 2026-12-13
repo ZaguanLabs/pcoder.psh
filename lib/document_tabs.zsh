@@ -135,7 +135,7 @@ _ui_document_tabs_draw() {
 
 _ui_document_tab_draw() {
   emulate -L zsh
-  local -i width=$(( SCREEN_W-SIDE_W-2 )) height=$(( SCREEN_H-TOP_H-INPUT_H-FOOT_H-3 ))
+  local -i width=$(( SCREEN_W-SIDE_W-2 )) height=$(( SCREEN_H-TOP_H-INPUT_H-FOOT_H-2 ))
   local -i row index start count span max_scroll scroll
   local -a spans
   (( width > 0 && height > 0 )) || return 0
@@ -146,7 +146,7 @@ _ui_document_tab_draw() {
   (( scroll < 0 )) && scroll=0
   UI_DOCUMENT_SCROLLS[$UI_DOCUMENT_TAB]=$scroll
   zcoder_curses clear chat_win
-  ui_attr chat_win -dim bold accent/surface; ui_border chat_win
+  _ui_frame chat_win "$((width+2))" "$((height+2))"
   _ui_document_tabs_draw
   zcoder_terminal_safe "${UI_DOCUMENT_PATHS[$UI_DOCUMENT_TAB]} · read-only"
   ui_draw_row chat_win 1 1 "$width" 'dim cyan/black' "${REPLY//$'\n'/ }"
@@ -166,7 +166,7 @@ _ui_document_tab_draw() {
 ui_document_input() {
   emulate -L zsh
   [[ $UI_FOCUS == document ]] && (( UI_DOCUMENT_TAB > 3 )) || return 1
-  local -i scroll=${UI_DOCUMENT_SCROLLS[$UI_DOCUMENT_TAB]:-0} page=$(( SCREEN_H-TOP_H-INPUT_H-FOOT_H-4 ))
+  local -i scroll=${UI_DOCUMENT_SCROLLS[$UI_DOCUMENT_TAB]:-0} page=$(( SCREEN_H-TOP_H-INPUT_H-FOOT_H-3 ))
   (( page < 1 )) && page=1
   case $2 in
     UP) (( scroll-- )) ;; DOWN) (( scroll++ )) ;;

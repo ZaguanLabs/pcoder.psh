@@ -2,7 +2,7 @@
 transcript_reset
 STATE_ENABLED=0
 UI_ACTIVE=1; UI_FOCUS=input
-SCREEN_H=24; SCREEN_W=80; SIDE_W=0; TOP_H=3; INPUT_H=3; FOOT_H=1
+SCREEN_H=24; SCREEN_W=80; SIDE_W=0; TOP_H=3; INPUT_H=4; FOOT_H=1
 ui_append_message user "Inspect the file"
 transcript_tool_event begin read_file '{"path":"example.zsh"}' "" 0 remote_tool_1
 tool_block_id="${UI_IDS[2]}"
@@ -36,7 +36,7 @@ ui_plain_transcript
 assert_contains "$REPLY" "second line" "copy view includes expanded tool results"
 
 # Only the changed suffix should be laid out again, including styled segments.
-functions[_test_render_message]="${functions[_ui_render_one_message]}"
+functions -c _ui_render_one_message _test_render_message
 typeset -ga TRANSCRIPT_RENDERED=()
 _ui_render_one_message() { TRANSCRIPT_RENDERED+=("$1"); _test_render_message "$@"; }
 ui_append_message assistant "An explanation" "Private reasoning"
@@ -59,7 +59,8 @@ ui_toggle_block
 assert_eq "0" "${UI_BLOCK_OPEN[1]}" "ordinary conversation bodies can be folded"
 assert_not_contains "${(F)UI_LINES}" "Inspect the file" "folded conversation bodies leave only their header"
 assert_eq "3" "${#UI_MESSAGE_STARTS}" "folding the first entry preserves block-to-row mapping"
-functions[_ui_render_one_message]="${functions[_test_render_message]}"
+unfunction _ui_render_one_message
+functions -c _test_render_message _ui_render_one_message
 unfunction _test_render_message
 
 UI_SCROLL=0; UI_AUTO_SCROLL=0; UI_SELECTED_EVENT=1
@@ -83,7 +84,7 @@ ui_toggle_block
 assert_eq "failed" "${UI_TOOL_STATES[5]}" "failed MCP calls remain inspectable with explicit failure state"
 assert_contains "${(F)UI_LINES}" "injected" "expanded MCP results are visible"
 assert_not_contains "${(F)UI_LINES}" $'\e' "structured tool rendering exposes rather than emits terminal controls"
-assert_contains "${(F)UI_ATTRS}" "bold red/black" "failed tool headers carry failure styling"
+assert_contains "${(F)UI_ATTRS}" "bold error/surface" "failed tool headers carry failure styling"
 
 transcript_tool_event begin write_file '{"path":"note.md","content":"## Heading"}'
 transcript_tool_event complete write_file '{}' 'Wrote note.md' 1
@@ -225,9 +226,14 @@ UI_STREAM_INDEX=4
 ui_draw_chat
 grouped_headers=("${(@M)UI_LINES:#*Assistant  *}")
 assert_eq 1 "${#grouped_headers}" "incremental tool-loop rendering shares one assistant heading"
+assert_contains "${UI_LINES[UI_MESSAGE_STARTS[1]]}" '🧑 You' 'user headings pair the familiar marker with a label'
+assert_contains "${grouped_headers[1]}" '🤖 Assistant' 'the assistant stays identifiable without color'
 assert_contains "${grouped_headers[1]}" '12:21' "the assistant block keeps its original timestamp"
 assert_not_contains "${grouped_headers[1]}" "$ZCODER_MODEL" "assistant headings omit the model already shown at the top"
-assert_contains "${(F)UI_LINES}" '12:22' "nested tool activity retains its timestamp"
+assert_not_contains "${(F)UI_LINES}" '12:22' "folded tool activity omits repeated timestamps"
+UI_BLOCK_OPEN[3]=1; transcript_changed 3; ui_draw_chat
+assert_contains "${(F)UI_LINES}" '12:22' "expanded tool activity retains its timestamp"
+UI_BLOCK_OPEN[3]=0; transcript_changed 3; ui_draw_chat
 assert_contains "${(F)UI_LINES}" 'receiving · 12:23' "a streaming continuation stays visibly in progress"
 assert_contains "${(F)UI_LINES}" 'Final grouped answer' "continuation content remains in the conversation"
 assert_eq '0 2 2 2' "${(j: :)UI_ASSISTANT_GROUPS}" "assistant and tool events share a group without changing event IDs"
@@ -244,7 +250,7 @@ assert_contains "${(F)UI_LINES}" 'Explain the result' "continuation reasoning re
 ui_toggle_block
 assert_eq 2 "$UI_SELECTED_EVENT" "folding a continuation selects its conversation heading"
 assert_not_contains "${(F)UI_LINES}" 'Final grouped answer' "folding an assistant block hides all its continuations"
-assert_not_contains "${(F)UI_LINES}" 'Read(example.zsh)' "folding an assistant block hides its tools"
+assert_not_contains "${(F)UI_LINES}" 'Read  example.zsh' "folding an assistant block hides its tools"
 ui_plain_transcript
 assert_not_contains "$REPLY" 'Final grouped answer' "copy view respects the folded conversation"
 ui_append_message user 'Next question'
@@ -264,6 +270,36 @@ assert_eq 2 "${#grouped_headers}" "full rewrapping preserves assistant grouping"
 assert_eq 6 "${#UI_IDS}" "visual grouping preserves all underlying transcript events"
 transcript_reset
 UI_FOCUS=input
+() {
+  local -i SCREEN_W=60 SCREEN_H=21 UI_COMPACT=0 UI_AUTO_SCROLL=0 i
+  local long_path="lib/${(pl:160::a:)}/last.psh"
+  ui_append_message user 'Inspect'
+  transcript_tool_event begin read_file '{"path":"short.psh"}'
+  transcript_tool_event complete read_file '{}' 'contents' 1
+  UI_TIMES[2]=12:00
+  ui_draw_chat
+  transcript_tool_event begin read_file "{\"path\":\"$long_path\"}"
+  transcript_tool_event complete read_file '{}' 'Missing' 0
+  ui_draw_chat
+  assert_eq 2 "$UI_MESSAGE_STARTS[1]" 'the first event starts one blank row below the transcript title'
+  assert_eq 1 "$((UI_MESSAGE_STARTS[3]-UI_MESSAGE_STARTS[2]))" 'folded tools occupy consecutive rows'
+  assert_contains "${UI_LINES[UI_MESSAGE_STARTS[2]]}" 'done' 'a successful tool has a visible outcome'
+  assert_eq 'success/surface' "${UI_ATTRS[UI_MESSAGE_STARTS[2]]}" 'successful tools use the success color'
+  assert_contains "${UI_LINES[-1]}" 'failed' 'long file paths preserve the failed outcome'
+  assert_contains "${UI_LINES[-1]}" 'last.psh' 'long file paths preserve the basename'
+  assert_success 'the folded file row fits the terminal' $(( ${(m)#UI_LINES[-1]} <= SCREEN_W-2 ? 0 : 1 ))
+  local incremental="${(F)UI_LINES}"
+  ui_render_messages "$((SCREEN_W-2))"
+  assert_eq "$incremental" "${(F)UI_LINES}" 'incremental and full renderings place the same gaps'
+  for (( i=1; i<=15; i++ )); do ui_append_message user "message $i"; done
+  ui_draw_chat
+  UI_AUTO_SCROLL=0; UI_SCROLL=$((UI_MESSAGE_STARTS[8]-1))
+  SCREEN_H=14; UI_COMPACT=1
+  ui_draw_chat
+  assert_eq "$((UI_MESSAGE_STARTS[8]-1))" "$UI_SCROLL" 'shortening the terminal keeps the top message anchored'
+  assert_not_contains "${UI_LINES[UI_MESSAGE_STARTS[2]]}" '12:00' 'short windows omit folded tool times'
+  assert_eq 0 "${UI_LINE_NATIVE[(Ie)gap]}" 'short windows omit decorative gaps'
+}
 REMOTE_SESSIONS_SUPPORTED=$saved_transcript_remote_sessions
 transcript_reset
 MOCK_ZCURSES_CALLS=()

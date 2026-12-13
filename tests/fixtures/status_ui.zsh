@@ -9,7 +9,7 @@ typeset -g ZCODER_WORKSPACE="${fixture_base}.workspace/project" OLLAMA_HOST=fixt
 zf_mkdir -p "$ZCODER_WORKSPACE/.git"
 print -r -- 'ref: refs/heads/main' > "$ZCODER_WORKSPACE/.git/HEAD"
 typeset -gi fixture_header=0 fixture_chat=0 fixture_input=0 fixture_notified=0 fixture_modal_header=0
-functions[_fixture_header]="${functions[_ui_paint_header]}"
+functions -c _ui_paint_header _fixture_header
 functions[_fixture_chat]="${functions[_ui_paint_chat]}"
 functions[_fixture_input]="${functions[_ui_paint_input]}"
 _ui_paint_header() {
@@ -19,7 +19,7 @@ _ui_paint_header() {
   local rendered=''
   zcoder_curses position top_win cursor
   for (( column=0; column<SCREEN_W; column++ )); do
-    zcoder_curses move top_win 1 "$column"
+    zcoder_curses move top_win "$((TOP_H == 3))" "$column"
     zcoder_curses querychar top_win cell
     rendered+=${cell[1]}
   done

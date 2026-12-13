@@ -2,7 +2,7 @@
 transcript_reset
 STATE_ENABLED=0
 UI_ACTIVE=1; UI_FOCUS=input
-SCREEN_H=24; SCREEN_W=42; SIDE_W=0; TOP_H=3; INPUT_H=3; FOOT_H=1
+SCREEN_H=24; SCREEN_W=42; SIDE_W=0; TOP_H=3; INPUT_H=4; FOOT_H=1
 markdown_sample=$'The current version is **0.14.4**, as defined in `zcoder.zsh` at line 11:\n\n```zsh\ntypeset -gr ZCODER_VERSION="0.14.4"\n```'
 ui_append_message assistant "$markdown_sample"
 ui_render_messages 80
@@ -60,7 +60,10 @@ for markdown_width in 12 18 40; do
     markdown_row_text=''
     for (( markdown_index=markdown_start; markdown_index<markdown_start+markdown_count; markdown_index++ )); do
       markdown_row_text+="${UI_SEGMENT_TEXTS[markdown_index]}"
-      [[ "${UI_SEGMENT_ATTRS[markdown_index]}" == 'bold white/black' ]] && markdown_bold+="${UI_SEGMENT_TEXTS[markdown_index]}"
+      # The role heading also uses bold text. Only count Markdown in the body.
+      if (( markdown_row > UI_MESSAGE_STARTS[1] )) && [[ "${UI_SEGMENT_ATTRS[markdown_index]}" == 'bold white/black' ]]; then
+        markdown_bold+="${UI_SEGMENT_TEXTS[markdown_index]}"
+      fi
     done
     assert_eq "${UI_LINES[markdown_row]}" "$markdown_row_text" "Markdown spans reproduce the complete visible row at width $markdown_width"
     (( ${(m)#markdown_row_text} <= markdown_width ))
@@ -75,7 +78,7 @@ assert_not_contains "${(F)UI_SEGMENT_TEXTS}" $'\e' "Markdown spans expose termin
 UI_ROLES=(user); UI_CONTENTS=('Keep **literal** and `code`')
 ui_render_messages 80
 assert_contains "${(F)UI_LINES}" 'Keep literal and code' "submitted user requests render inline Markdown"
-assert_contains "${(F)UI_SEGMENT_ATTRS}" 'bold green/black' "user emphasis retains the user role color"
+assert_contains "${(F)UI_SEGMENT_ATTRS}" 'bold white/black' "user emphasis keeps the neutral body color"
 assert_eq 'Keep **literal** and `code`' "${UI_CONTENTS[1]}" "user Markdown rendering preserves the original request"
 ui_plain_transcript
 assert_contains "$REPLY" 'Keep **literal** and `code`' "copying the transcript preserves user Markdown"
@@ -89,7 +92,7 @@ UI_CONTENTS=($'**first** row\nsecond `row`')
 for markdown_width in 14 32 80; do
   ui_render_messages "$markdown_width"
   assert_contains "${(F)UI_LINES}" $'  first row\n  second row' "submitted prompts preserve line breaks at width $markdown_width"
-  assert_contains "${(F)UI_SEGMENT_ATTRS}" 'bold green/black' 'multiline prompts retain Markdown styling'
+  assert_contains "${(F)UI_SEGMENT_ATTRS}" 'bold white/black' 'multiline prompts retain Markdown styling'
 done
 assert_eq $'**first** row\nsecond `row`' "$UI_CONTENTS[1]" 'multiline prompt rendering leaves stored content unchanged'
 UI_CONTENTS=('Keep **literal** and `code`')

@@ -15,10 +15,10 @@ ui_theme_palette() {
   case "$1" in
     rgb|256) palette=(surface '#18212b' text '#d8dee9' accent '#88c0d0'
       success '#a3be8c' warning '#ebcb8b' error '#bf616a' syntax '#b48ead'
-      info '#81a1c1' muted '#8293a6' border '#46596c') ;;
+      info '#81a1c1' muted '#8293a6' border '#46596c' frame '#5f87af') ;;
     # Explicit ANSI hues keep status meanings distinct on basic terminals.
     *) palette=(surface black text white accent cyan success green
-      warning yellow error red syntax magenta info blue muted white border blue) ;;
+      warning yellow error red syntax magenta info blue muted white border blue frame cyan) ;;
   esac
   palette[header]=$palette[border]
   # Remote clients retain the same semantic status colors, with a warmer
@@ -28,8 +28,8 @@ ui_theme_palette() {
       rgb|256)
         palette[surface]='#2b2636' palette[text]='#ded9e8'
         palette[accent]='#b6a4cc' palette[muted]='#9b91ad'
-        palette[border]='#625574' palette[header]='#97b995' ;;
-      basic) palette[accent]=magenta palette[border]=magenta palette[header]=green ;;
+        palette[frame]='#877faf' palette[border]='#625574' palette[header]='#97b995' ;;
+      basic) palette[frame]=magenta palette[accent]=magenta palette[border]=magenta palette[header]=green ;;
     esac
   fi
   if (( ${#zdraw_color} )); then
@@ -45,7 +45,7 @@ ui_theme_palette() {
 ui_theme_reserve() {
   emulate -L zsh
   local role
-  for role in text accent success warning error syntax info muted border header surface; do
+  for role in text accent success warning error syntax info muted border frame header surface; do
     ui_attr stdscr "$role/surface" || return 1
   done
 }

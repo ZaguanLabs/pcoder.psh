@@ -45,17 +45,39 @@ mapfile[$fixture_base.spans_disabled]=1
 ui_theme_init
 typeset -i row col
 typeset -a cell before after
+# Labels and hints must never overwrite a rule or change its color.
+for win row joint in top_win 2 ┬ input_win 0 ┴; do
+  for (( col=0; col<SCREEN_W; col++ )); do
+    glyph=─
+    (( col == 0 )) && glyph=├
+    (( col == SIDE_W )) && glyph=$joint
+    (( col == SCREEN_W-1 )) && glyph=┤
+    zcoder_curses move "$win" "$row" "$col" || exit 28
+    zcoder_curses querychar "$win" cell || exit 28
+    [[ $cell[1] == "$glyph" ]] || exit 28
+    if [[ $UI_COLOR_MODE != mono ]]; then
+      [[ $cell[2] == "$UI_THEME_COLORS[frame]/$UI_THEME_COLORS[surface]" ]] || exit 29
+    fi
+  done
+done
+if [[ $UI_BORDER_MODE == rounded ]]; then
+  for win row col glyph in top_win 0 0 ╭ side_win 0 0 │ chat_win 0 0 │ input_win "$((INPUT_H-1))" "$((SCREEN_W-1))" ╯; do
+    zcoder_curses move "$win" "$row" "$col" || exit 28
+    zcoder_curses querychar "$win" cell || exit 28
+    [[ $cell[1] == "$glyph" ]] || exit 28
+  done
+fi
 typeset connection_label=''
 for (( col=2; col<=9; col++ )); do
-  zcoder_curses move top_win 0 $col
+  zcoder_curses move top_win 1 $col
   zcoder_curses querychar top_win cell || exit 23
   connection_label+=$cell[1]
 done
 if [[ $REMOTE_MODE == client ]]; then
   [[ $connection_label == *REMOTE* ]] || exit 24
   if [[ $UI_COLOR_MODE != mono ]]; then
-    for col in 0 3; do
-      zcoder_curses move top_win 0 $col
+    for col in 2 4; do
+      zcoder_curses move top_win 1 $col
       zcoder_curses querychar top_win cell || exit 26
       [[ $cell[2] == "$UI_THEME_COLORS[header]/$UI_THEME_COLORS[surface]" ]] || exit 27
     done

@@ -342,27 +342,31 @@ agent_add_context_message() {
 agent_history_payload_json() {
   emulate -L zsh
   setopt extendedglob nomultibyte
-  local -i start=${1:-1}
-  local system='{"role":"system",' user='{"role":"user",'
-  # A receipt ends the record with a JSON string. A nested input_id in
-  # tool arguments can also precede a final content field and must survive.
-  local receipt='*,"input_id":"([^"\\]|\\?)#"}'
-  local candidate="($system*|$receipt)"
-  # Search the requested array slice for the first record needing a rewrite.
-  if (( ${AGENT_MESSAGES[(ib:start:)$candidate]} > ${#AGENT_MESSAGES} )); then
+  local -i start=${1:-1} out=0
+  local LC_ALL=C MATCH MBEGIN MEND
+  local -a match mbegin mend
+  # Most histories can go straight to Ollama. Scan the joined slice once
+  # for either marker. On a hit, only the per-record checks may change it.
+  # Shell builds without the regex module always use the exact checks.
+  if zmodload zsh/regex 2>/dev/null; then
     REPLY="${(j:,:)AGENT_MESSAGES[start,-1]}"
-    return 0
+    [[ $REPLY =~ '"role":"system",|,"input_id":"' ]] || return 0
+    REPLY=''
   fi
+  local system='{"role":"system",' user='{"role":"user",'
+  # Capture just the prefix before a final string receipt. Reuse it instead
+  # of scanning the record again. Nested input_id fields must survive.
+  local receipt='(#b)(*)(#B),"input_id":"([^"\\]|\\?)#"}'
   local message
   local -a transport_messages=()
   for message in "${(@)AGENT_MESSAGES[start,-1]}"; do
-    if [[ $message == ${~receipt} ]]; then
-      message="${message%,\"input_id\":*}}"
+    if [[ $message == *',"input_id":"'* && $message == ${~receipt} ]]; then
+      message="${match[1]}}"
     fi
-    if [[ $message == "$system"* ]]; then
+    if [[ $message == '{"role":"system",'* ]]; then
       message="$user${message#$system}"
     fi
-    transport_messages+=("$message")
+    transport_messages[++out]="$message"
   done
   REPLY="${(j:,:)transport_messages}"
 }

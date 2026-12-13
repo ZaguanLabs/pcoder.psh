@@ -23,6 +23,27 @@ zcoder_select_sidebar_session() {
   ui_refresh_all
 }
 
+# Narrow terminals use the same session IDs and loader as the pinned list.
+# A numbered label disambiguates identical titles without parsing them back.
+ui_choose_session() {
+  emulate -L zsh
+  local -a ids=("${SESSION_IDS[@]}") labels=()
+  local -i i
+  local current=''
+  for (( i=1; i<=${#ids}; i++ )); do
+    labels+=("$i  ${SESSION_TITLES[i]:-Untitled}")
+    [[ ${ids[i]} == "$CURRENT_SESSION_ID" ]] && current=${labels[i]}
+  done
+  if ui_modal_choose "Sessions (${#ids})" "$current" "${labels[@]}"; then
+    (( REPLY > 0 && REPLY <= ${#ids} )) || return 0
+    local id=${ids[REPLY]}
+    UI_FOCUS=input
+    if [[ $id != "$CURRENT_SESSION_ID" ]]; then zcoder_select_sidebar_session "$id"
+    else ui_refresh_all; fi
+  fi
+  return 0
+}
+
 main_tui() {
   local ch="" key="" mouse="" text="" previous_model="" relay_context="" relay_display="" relay_start_error=""
   local -i current_index=1 i=1 relay_claim_status=1

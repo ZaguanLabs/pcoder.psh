@@ -3,6 +3,11 @@
 emulate -R zsh
 setopt extendedglob
 zmodload zsh/datetime zsh/system || exit 1
+typeset -gi benchmark_monotonic=0
+if zmodload psh/util 2>/dev/null && (( $+builtins[psh_monons] )); then
+  typeset -i benchmark_probe
+  psh_monons -v benchmark_probe && benchmark_monotonic=1
+fi
 benchmark_root="${0:A:h:h}"
 for benchmark_library in util json http stream compact transcript input ui agent agent_prompts agent_lfm agent_loop; do
   source "$benchmark_root/lib/$benchmark_library.zsh" || exit 1
@@ -13,19 +18,28 @@ typeset -gi benchmark_warmups=${ZCODER_BENCHMARK_WARMUPS:-3}
   print -u2 -r -- 'Use at least three samples and one warmup.'; exit 1
 }
 print -r -- "Zsh $ZSH_VERSION; $MACHTYPE; $OSTYPE; locale=${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}"
+(( benchmark_monotonic )) && print -r -- 'Clock: psh_monons' || print -r -- 'Clock: EPOCHREALTIME'
 print -r -- "${benchmark_warmups} warmups, ${benchmark_samples} samples; elapsed milliseconds (median/min/max)."
 print -r -- 'Cached redraw mocks curses; these measurements exclude terminal and network latency.'
 
 benchmark_measure() {
   local label="$1" callback="$2"; shift 2
   local -i iteration position middle=$(( (benchmark_samples + 1) / 2 ))
+  local -i start_ns end_ns
   local -F started elapsed
   local -a samples=()
   for (( iteration=1; iteration<=benchmark_warmups; iteration++ )); do "$callback" "$@" || return 1; done
   for (( iteration=1; iteration<=benchmark_samples; iteration++ )); do
-    started=$EPOCHREALTIME
-    "$callback" "$@" || return 1
-    elapsed=$(( (EPOCHREALTIME-started)*1000.0 ))
+    if (( benchmark_monotonic )); then
+      psh_monons -v start_ns || return 1
+      "$callback" "$@" || return 1
+      psh_monons -v end_ns || return 1
+      elapsed=$(( (end_ns-start_ns)/1000000.0 ))
+    else
+      started=$EPOCHREALTIME
+      "$callback" "$@" || return 1
+      elapsed=$(( (EPOCHREALTIME-started)*1000.0 ))
+    fi
     samples+=("$elapsed")
   done
   # Zsh's numeric expansion sort compares digit runs, not floating-point values.
@@ -70,6 +84,13 @@ benchmark_native_paste() {
   [[ $INPUT_EVENT_ACTION == paste && $INPUT_EVENT_TEXT == "$benchmark_expected" ]]
 }
 benchmark_measure 'native paste 2048 CRLF code lines' benchmark_native_paste || exit 1
+
+# Exclude terminal output. Check the padding and result size on both paths.
+benchmark_text="${(pl:4096::x:)}"
+benchmark_clipboard() {
+  _ui_selection_base64 "$benchmark_text" && [[ ${#REPLY} == 5464 && $REPLY == *eA== ]]
+}
+benchmark_measure 'clipboard encode 4KiB' benchmark_clipboard || exit 1
 
 benchmark_quote() { zjson_quote "$benchmark_text"; }
 for benchmark_kind in DEL SOH; do
@@ -166,7 +187,7 @@ done
 benchmark_measure 'chat payload with 100 receipts' benchmark_payload || exit 1
 
 zcoder_curses() { return 0; }
-UI_ACTIVE=1; SCREEN_W=80; SCREEN_H=24; SIDE_W=0; INPUT_H=3; UI_FOCUS=input
+UI_ACTIVE=1; SCREEN_W=80; SCREEN_H=24; SIDE_W=0; TOP_H=3; INPUT_H=4; UI_FOCUS=input
 transcript_reset
 for benchmark_index in {1..1000}; do ui_append_message assistant "Short assistant text $benchmark_index"; done
 _ui_paint_chat 1

@@ -1,66 +1,78 @@
-UI_ACTIVE=1; UI_MODAL_ACTIVE=0; REMOTE_MODE=local; SCREEN_W=120; SCREEN_H=24; SIDE_W=25
+UI_ACTIVE=1; UI_MODAL_ACTIVE=0; REMOTE_MODE=local; SCREEN_W=120; SCREEN_H=24; SIDE_W=25; TOP_H=3; INPUT_H=4
 UI_NOTICE_UNTIL=0
 AGENT_CONTEXT_WINDOW=1000; AGENT_ESTIMATED_TOKENS=420; GOAL_STATUS=active
 ui_set_status Ready
 ui_status_update
-assert_contains "$UI_STATUS_DISPLAY" '~42% ctx' "wide headers show an explicitly estimated context percentage"
-assert_contains "$UI_STATUS_DISPLAY" 'goal:active' "wide headers show actual goal state"
+assert_contains "$UI_STATUS_META" '~42% ctx' "wide headers show an explicitly estimated context percentage"
+assert_contains "$UI_STATUS_META" 'goal:active' "wide headers show actual goal state"
+assert_eq Ready "$UI_STATUS_DISPLAY" "local accounting stays outside the foreground badge"
+MOCK_ZCURSES_CALLS=(); _ui_paint_header 1
+assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'string top_win ~42% ctx goal:active' 'idle estimates and goal fit before shell policy'
 REMOTE_MODE=client
 ui_status_update
-assert_not_contains "$UI_STATUS_DISPLAY" 'ctx' "remote headers do not substitute local context counters"
-assert_not_contains "$UI_STATUS_DISPLAY" 'goal:' "remote headers do not substitute local goal state"
+assert_not_contains "$UI_STATUS_META" 'ctx' "remote headers do not substitute local context counters"
+assert_not_contains "$UI_STATUS_META" 'goal:' "remote headers do not substitute local goal state"
 REMOTE_MODE=local; SCREEN_W=60
 ui_status_update
 assert_eq Ready "$UI_STATUS_DISPLAY" "narrow headers preserve the foreground status"
 ui_invalidate header; MOCK_ZCURSES_CALLS=(); ui_draw_header
-assert_contains "${(F)MOCK_ZCURSES_CALLS}" '[ Ready ' "a 60-column terminal still paints its status badge"
+assert_contains "${(F)MOCK_ZCURSES_CALLS}" '● Ready' "a 60-column terminal still paints its status"
 
 status_header_identity_test() {
   local ZCODER_NAME=pcoder.psh ZCODER_VERSION=0.11.3
   local ZCODER_MODEL=kat-coder-2.5-dev-mtp-q4-128k OLLAMA_HOST=192.168.1.48:11434
-  local ZCODER_WORKSPACE=/workspace/pcoder.psh REMOTE_MODE=local
+  local ZCODER_WORKSPACE=/workspace/project REMOTE_MODE=local ZCODER_PROFILE=coding ZCODER_COMMAND_POLICY=ask
   local -i SCREEN_W=60
   local call='' header_text=''
   for SCREEN_W in 60 80 160; do
     ui_invalidate header; MOCK_ZCURSES_CALLS=(); ui_draw_header
-    assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'pcoder.psh v0.11.3' "the ${SCREEN_W}-column header retains the application name and version"
-    assert_contains "${(F)MOCK_ZCURSES_CALLS}" '[ Ready' "the ${SCREEN_W}-column header retains its status beside the identity"
+    assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'string top_win project' "the ${SCREEN_W}-column header retains the workspace"
+    assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'Shell ask' "the ${SCREEN_W}-column header retains shell policy"
+    assert_contains "${(F)MOCK_ZCURSES_CALLS}" '● Ready' "the ${SCREEN_W}-column header retains status"
   done
   for call in "${MOCK_ZCURSES_CALLS[@]}"; do
     [[ "$call" == 'string top_win '* ]] && header_text+="${call#string top_win }"
   done
-  assert_contains "$header_text" "$ZCODER_MODEL@$OLLAMA_HOST | pcoder.psh" "the header places the workspace after the compact model and host"
-  assert_not_contains "${(F)MOCK_ZCURSES_CALLS}" 'move top_win 0 2' "the workspace no longer occupies the top border"
-  assert_contains "${(F)MOCK_ZCURSES_CALLS}" $'attr top_win -bold -dim bold cyan/black\nstring top_win ⚡ pcoder.psh v0.11.3' "header branding restores the lightning icon and cyan name/version"
-  assert_contains "${(F)MOCK_ZCURSES_CALLS}" $'attr top_win -bold -dim bold yellow/black\nstring top_win '"$ZCODER_MODEL" "the model name retains its distinct yellow styling"
-  assert_contains "${(F)MOCK_ZCURSES_CALLS}" $'attr top_win -bold -dim dim white/black\nstring top_win @'"$OLLAMA_HOST" "the host retains subdued white styling"
+  assert_contains "$header_text" "project   $ZCODER_MODEL  $OLLAMA_HOST" "workspace precedes model and host on a single line"
+  assert_contains "$header_text" 'pcoder.psh v0.11.3' 'wide headers include the version when it fits'
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'move top_win 1 2' 'the framed header leaves a margin inside the border'
+  MOCK_ZCURSES_CALLS=(); ZCODER_COMMAND_POLICY=allow; ui_draw_header
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'Shell allow' 'a session grant refreshes policy even with no sidebar'
+  local AGENT_TURN_ORIGIN=relay TOOL_SESSION_GRANT_POLICY=ask
+  MOCK_ZCURSES_CALLS=(); ui_draw_header
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'Shell ask' 'a relayed task cannot use a personal session grant'
+  AGENT_TURN_ORIGIN=user
+  MOCK_ZCURSES_CALLS=(); ZCODER_PROFILE=sysadmin; ui_draw_header
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'Shell per-command' 'sysadmin never advertises blanket permission'
+  MOCK_ZCURSES_CALLS=(); ZCODER_COMMAND_POLICY=deny; ui_draw_header
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'Shell deny' 'explicit denial remains visible with either profile'
   REMOTE_MODE=client
   local REMOTE_SERVER_NAME=remote-fixture REMOTE_ENDPOINT=192.168.1.48:7337
-  ui_invalidate header; MOCK_ZCURSES_CALLS=(); ui_draw_header
-  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'pcoder.psh v0.11.3' "remote headers retain the application name and version"
-  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'remote-fixture@192.168.1.48:7337' "remote headers identify the connected server"
   for SCREEN_W in 40 60 80 160; do
     ui_invalidate header; MOCK_ZCURSES_CALLS=(); ui_draw_header
-    assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'string top_win  REMOTE ' "the ${SCREEN_W}-column header labels remote connections independently of model length"
+    assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'string top_win REMOTE ' "the ${SCREEN_W}-column header labels remote connections independently of model length"
   done
-  SCREEN_W=40; ZCODER_MODEL='模型模型模型模型模型模型'
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'remote-fixture' 'remote identity includes the name'
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" 'Shell deny*' 'the header marks policies reported at connection time'
+  assert_contains "${(F)MOCK_ZCURSES_CALLS}" '192.168.1.48:7337' 'wide remote headers identify the endpoint'
+  SCREEN_W=40; REMOTE_SERVER_NAME=模型模型模型模型模型模型
   ui_invalidate header; MOCK_ZCURSES_CALLS=(); ui_draw_header
-  local -i identity_cells=0 badge_column=0 header_row=1
+  local -i column=0 previous_end=0 on_header=0
   for call in "${MOCK_ZCURSES_CALLS[@]}"; do
-    if [[ "$call" == 'move top_win '* ]]; then
-      local -a position=(${=call})
-      header_row=$position[3]
-    fi
-    if [[ "$call" == 'string top_win '* && "$call" != 'string top_win [ '* ]] && (( header_row == 1 )); then
+    if [[ $call == 'move top_win 1 '* ]]; then
+      on_header=1
+      column=${call##* }
+      assert_success "narrow header fields do not overlap wide glyphs" $(( previous_end <= column ? 0 : 1 ))
+      previous_end=$column
+    elif (( on_header )) && [[ $call == 'string top_win '* ]]; then
       header_text="${call#string top_win }"
-      (( identity_cells += ${(m)#header_text} ))
-    elif [[ "$call" == 'move top_win 1 '* ]]; then badge_column="${call##* }"
+      (( previous_end+=${(m)#header_text} ))
     fi
   done
-  assert_success "wide header glyphs remain separated from the status on narrow terminals" $(( identity_cells + 2 < badge_column ? 0 : 1 ))
+  assert_eq 38 "$previous_end" 'status leaves space inside the right border'
   REMOTE_MODE=local
   ui_invalidate header; MOCK_ZCURSES_CALLS=(); ui_draw_header
-  assert_not_contains "${(F)MOCK_ZCURSES_CALLS}" 'string top_win  REMOTE ' 'local headers do not retain a remote label'
+  assert_not_contains "${(F)MOCK_ZCURSES_CALLS}" 'string top_win REMOTE ' 'local headers do not retain a remote label'
 }
 status_header_identity_test
 unfunction status_header_identity_test
@@ -68,6 +80,8 @@ unfunction status_header_identity_test
 # Check the narrow layout, both sides of the 100-column budget change, and
 # a wide layout. Busy-phase normalization is covered separately below.
 () {
+  local -i AGENT_CONTEXT_WINDOW=0
+  local GOAL_STATUS=none
   local -i SCREEN_W=80 UI_NOTICE_GENERATION=0 UI_TRANSCRIPT_GENERATION=0
   local UI_NOTICE_TEXT='' UI_NOTICE_KIND='' UI_STATUS='' UI_STATUS_KIND='' UI_STATUS_DISPLAY=''
   local -F UI_NOTICE_UNTIL=0
@@ -80,18 +94,18 @@ unfunction status_header_identity_test
       MOCK_ZCURSES_CALLS=(); _ui_paint_header 1
       identity=''; badge_column=''; badge=''
       for call in "${MOCK_ZCURSES_CALLS[@]}"; do
-        if [[ $call == 'move top_win 1 '* && $call != 'move top_win 1 2' ]]; then
+        if [[ $call == 'move top_win 1 '* ]]; then
           badge_column=${call##* }
-        elif [[ $call == 'string top_win '* && -z $badge_column ]]; then
-          identity+=${call#string top_win }
-        elif [[ $call == 'string top_win [ '* ]]; then
+        elif [[ $call == 'string top_win ● '* ]]; then
           badge=${call#string top_win }
+        elif [[ $call == 'string top_win '* ]]; then
+          identity+=${call#string top_win }
         fi
       done
       [[ $phase == Ready ]] && baseline=$identity
       assert_eq "$baseline" "$identity" "$SCREEN_W columns: $phase leaves the header identity unchanged"
-      assert_eq "$(( SCREEN_W - 2 ))" "$(( badge_column + ${(m)#badge} ))" "$SCREEN_W columns: $phase keeps the closing bracket at the right edge"
-      assert_not_contains "$badge" '  ' "$SCREEN_W columns: $phase keeps padding outside the brackets"
+      assert_eq "$(( SCREEN_W - 2 ))" "$(( badge_column + ${(m)#badge} ))" "$SCREEN_W columns: $phase keeps status at the right edge"
+      assert_not_contains "$badge" '  ' "$SCREEN_W columns: $phase keeps status text compact"
     done
   done
 }
@@ -170,8 +184,8 @@ assert_success "status fixture starts with real curses" $?
 status_pty_wait "$status_pty_base.stable" '0:1'
 assert_success "real tool phase changes keep the header still while awaiting input" $?
 assert_contains "$status_pty_output" 'zcoder vtest' "real curses displays the application name and version in the header"
-assert_contains "${mapfile[$status_pty_base.header]:-}" 'fixture@fixture | project^main' "real curses displays project and branch after the server"
-assert_contains "${mapfile[$status_pty_base.header]:-}" '[ Working ]' "real curses keeps the status brackets close to the text"
+assert_contains "${mapfile[$status_pty_base.header]:-}" 'project / main   fixture  fixture' "real curses displays project and branch before the server"
+assert_contains "${mapfile[$status_pty_base.header]:-}" '● Working' "real curses displays a steady activity label"
 assert_not_contains "$status_pty_output" 'Git: main' "real curses omits the old separate Git label"
 assert_eq '1:1' "${mapfile[$status_pty_base.underlay]:-}" "tool phase changes leave the transcript and editor untouched"
 zpty -w -n status-ui draft

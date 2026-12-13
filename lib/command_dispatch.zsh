@@ -71,14 +71,9 @@ _zcoder_command_session() {
         ui_append_message error "Remote session browsing is not supported by this server."
         return 2
       fi
-      if (( UI_SIDEBAR_HIDDEN && SCREEN_W >= 88 )); then
-        ui_toggle_sidebar
-      fi
-      if (( SIDE_W > 0 )); then
-        UI_FOCUS="sidebar"
-      else
-        ui_append_message error "The terminal is too narrow to show the session sidebar."
-      fi
+      (( $+functions[zcoder_refresh_sessions] )) && zcoder_refresh_sessions
+      ui_focus_panel sessions
+      return 2
       ;;
     /queue|/queue\ *)
       value="${text#/queue}"
@@ -466,6 +461,10 @@ _zcoder_command_ui() {
       # Keep this recognized command out of the model fallback on fatal UI loss.
       (( UI_ACTIVE )) || return 2
       ;;
+    /tools)
+      ui_show_tools
+      return 2
+      ;;
     /terminal)
       ui_show_terminal
       return 2
@@ -494,7 +493,7 @@ handle_slash_command() {
     /instructions|/skills|/mcp|/skill|/compact|/context) _zcoder_command_context "$text" ;;
     /list-agents|/agents) _zcoder_command_relay "$text" ;;
     /claude|/codex|/agy|/claude!|/codex!|/agy!|/opencode!|/opencode|/opencode-model) _zcoder_command_delegate "$text" ;;
-    /open|/commands|/copy|/terminal|/help|/\?) _zcoder_command_ui "$text" ;;
+    /open|/commands|/copy|/tools|/terminal|/help|/\?) _zcoder_command_ui "$text" ;;
     *) return 1 ;;
   esac
   command_status=$?
